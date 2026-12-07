@@ -1187,8 +1187,9 @@ function levelChipHTML(sub) {
   const dots = Array.from({ length: cap }, function (_, k) { return '<i class="' + (k < lv ? 'on' : '') + '"></i>'; }).join('');
   const note = pend
     ? '내일부터 <b>' + pend.lv + '단계</b> (' + LEVEL_GRADE[pend.lv] + ')'
-    : (s.ok ? '연속 정답 <b>' + s.ok + '/' + LEVEL_UP_STREAK + '</b> → 다음 단계까지 한 걸음'
-      : (lv >= cap ? '지금은 준비된 가장 높은 단계예요. 계속 맞혀 봐요!' : '연속 ' + LEVEL_UP_STREAK + '개 맞히면 다음 단계로 올라가요'));
+    : (lv >= cap ? '지금은 준비된 가장 높은 단계예요. 계속 맞혀 봐요!'
+      : (s.ok ? '연속 정답 <b>' + s.ok + '/' + LEVEL_UP_STREAK + '</b> → 다음 단계까지 한 걸음'
+        : '연속 ' + LEVEL_UP_STREAK + '개 맞히면 다음 단계로 올라가요'));
   return '<div class="lv-chip"><span class="lv-badge">' + LEVEL_ICON[lv] + ' ' + lv + '단계</span>' +
     '<span class="lv-name">' + (sub.id === 'hanja' ? '한국어문회 7급' : LEVEL_GRADE[lv] + ' · ' + LEVEL_NAME[lv]) + '</span>' +
     '<span class="lv-dots">' + dots + '</span></div>' +
