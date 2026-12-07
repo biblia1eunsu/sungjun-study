@@ -2420,7 +2420,7 @@ function hanjaLearnHTML(sub) {
     '<div class="st-d">부수는 글자의 뜻을 알려 주는 부분이에요. 水(물 수)가 들어가면 물과 관련된 글자, 木(나무 목)이 들어가면 나무와 관련된 글자예요. 부수만 알아도 처음 보는 한자의 뜻을 짐작할 수 있어요.</div></div></div>' +
     '<div class="story"><span class="st-e">✍️</span><div><div class="st-t">획순대로 쓰면 반듯해져요</div>' +
     '<div class="st-d">위에서 아래로, 왼쪽에서 오른쪽으로! 「오늘」 탭의 한자 카드에서 획순 번호를 보고 손으로 따라 써 봐요.</div></div></div>';
-  h += '<div class="sec-head"><h3>漢 ' + LEVEL_GRADE[lv] + ' 한자 ' + chars.length + '개</h3><span class="more">' + sets.length + '세트 · 하루 3개</span></div>';
+  h += '<div class="sec-head"><h3>漢 ' + (sub.id === 'hanja' ? '7급' : LEVEL_GRADE[lv]) + ' 한자 ' + chars.length + '개</h3><span class="more">' + sets.length + '세트 · 하루 3개</span></div>';
   h += '<div class="hj-grid">' + chars.map(function (x) {
     return '<div class="hj-mini"><b>' + esc(x.c.c) + '</b><span>' + esc(x.c.hun) + ' ' + esc(x.c.eum) + '</span></div>';
   }).join('') + '</div>';
