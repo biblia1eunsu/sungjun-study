@@ -12,18 +12,20 @@
     { key: 'math', label: '수학' },
     { key: 'korean', label: '국어' },
     { key: 'english', label: '영어' },
+    { key: 'hanja', label: '한자' },
     { key: 'history', label: '한국사' },
     { key: 'person', label: '위인' },
     { key: 'science', label: '과학' }
   ];
 
-  // 탭 순서: 여섯 과목 사이에 '국어영상'(김주혜 국어 쇼츠)을 넣는다.
-  // 국어영상은 과목 진행률(0/6)에는 넣지 않고 따로 표시한다.
+  // 탭 순서: 일곱 과목 사이에 '국어영상'(김주혜 국어 쇼츠)을 넣는다.
+  // 국어영상은 과목 진행률(0/7)에는 넣지 않고 따로 표시한다.
   var TABS = [
     { key: 'math', label: '수학' },
     { key: 'korean', label: '국어' },
     { key: 'shorts', label: '국어영상' },
     { key: 'english', label: '영어' },
+    { key: 'hanja', label: '한자' },
     { key: 'history', label: '한국사' },
     { key: 'person', label: '위인' },
     { key: 'science', label: '과학' }
@@ -508,6 +510,40 @@
     return html;
   }
 
+  /* ---------------- render: hanja (한국어문회 6급) ---------------- */
+
+  function renderHanja() {
+    var d = thisDay();
+    var h = d.hanja;
+    var rec = cur();
+    if (!h) {
+      return '<section class="card"><p class="q">오늘 한자 자료를 준비 중이에요.</p></section>';
+    }
+    var html = '';
+    html += '<section class="card">';
+    html += '<span class="eyebrow">' + esc(h.level) + ' · ' + esc(h.topic) + '</span>';
+    html += '<h2 class="topic-title">오늘의 한자 5자</h2>';
+    html += '<p class="lead">' + esc(h.intro) + '</p>';
+    html += '</section>';
+
+    html += '<div class="hanja-grid">' + h.chars.map(function (c) {
+      return '<div class="hanja-card">' +
+        '<div class="hanja-char">' + esc(c.c) + '</div>' +
+        '<div class="hanja-hun">' + esc(c.hun) + ' ' + esc(c.eum) + '</div>' +
+        '<div class="hanja-meta">부수 ' + esc(c.bushu) + '(' + esc(c.bushu_name) + ') · ' + c.strokes + '획</div>' +
+        '<div class="words">' + c.words.map(function (w) {
+          return '<span class="word"><b>' + esc(w[0]) + '</b><span>' + esc(w[1]) + '</span></span>';
+        }).join('') + '</div>' +
+        '<p class="hanja-note">' + esc(c.note) + '</p>' +
+        '</div>';
+    }).join('') + '</div>';
+
+    html += '<div class="section-head"><h2>한자 확인 퀴즈</h2><span>훈음 · 부수 · 획수 · 어휘 4문항</span></div>';
+    html += '<section class="card">' + quizHtml(quizList('j'), 'j', rec, 0, 4) + scoreRow(rec, 'j', 4) + '</section>';
+    html += doneFlag('hanja');
+    return html;
+  }
+
   /* ---------------- render: korean ---------------- */
 
   function renderKorean() {
@@ -608,6 +644,7 @@
     var base = 'd' + d.day + ':' + prefix;
     if (prefix === 'k') return shuffledQuiz(koreanQuiz(d), base);
     if (prefix === 'eq') return shuffledQuiz(d.english.news.quiz, base);
+    if (prefix === 'j') return shuffledQuiz((d.hanja && d.hanja.quiz) || [], base);
     if (prefix === 'h') return shuffledQuiz(d.history.quiz, base);
     if (prefix === 'p') return shuffledQuiz(d.person.quiz, base);
     if (prefix === 's') return shuffledQuiz(d.science.quiz, base);
@@ -771,6 +808,7 @@
     else if (activeTab === 'korean') html = renderKorean();
     else if (activeTab === 'shorts') html = renderShorts();
     else if (activeTab === 'english') html = renderEnglish();
+    else if (activeTab === 'hanja') html = renderHanja();
     else if (activeTab === 'history') html = renderHistory();
     else if (activeTab === 'person') html = renderPerson();
     else html = renderScience();

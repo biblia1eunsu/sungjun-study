@@ -1,8 +1,8 @@
 /* 예준이 공부방 · Service Worker
    - 앱 셸은 오프라인 캐시
    - 문서(HTML)는 네트워크 우선 → 새 버전이 바로 반영되고, 오프라인이면 캐시로 동작 */
-const CACHE = 'yejun-study-v1';
-const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
+const CACHE = 'yejun-study-v2';
+const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
