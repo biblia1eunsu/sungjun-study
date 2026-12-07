@@ -1061,16 +1061,20 @@ function mathDaily(d, lv) {
 /* 오늘의 수학 문제 목록은 그날 처음 계산한 그대로 하루 동안 쓴다.
    매일 문제가 은행 뒤에 덧붙거나 앱이 새 버전으로 바뀌어도, 하루 중간에 문제 목록이
    바뀌어 방금 푼 문제가 사라지고 '진행 중'으로 되돌아가는 일이 없게. */
+function mathBankSig(lv) {           /* 문제 은행이 바뀌면 그날 저장해 둔 문제 목록을 버리기 위한 표시 */
+  const b = mathBankOf(lv);
+  return (lv || 1) + '/' + b.length + '/' + (b[0] ? b[0].q : '');
+}
 function mathDaySets(d, pid, lv) {
   const p = pid || state.activeId, day = todayKey(d), L = lv || levelOf(p, 'math');
   if (!state.mathDay) state.mathDay = {};
   const mine = state.mathDay[p] || (state.mathDay[p] = {});
-  const bank = mathBankOf(L);
+  const bank = mathBankOf(L), sig = mathBankSig(L);
   const saved = mine[day];
-  if (saved && saved.lv === L && Array.isArray(saved.sets) && saved.sets.length === MATH_PLAN.length &&
+  if (saved && saved.lv === L && saved.sig === sig && Array.isArray(saved.sets) && saved.sets.length === MATH_PLAN.length &&
       saved.sets.every(g => (g.list || []).length && g.list.every(i => i >= 0 && i < bank.length))) return saved.sets;
   const sets = mathDaily(d, L);
-  mine[day] = { lv: L, sets: sets };
+  mine[day] = { lv: L, sig: sig, sets: sets };
   const cut = todayKey(new Date(refNow().getTime() - 7 * 86400000));   // 지난 날짜는 7일치만
   Object.keys(mine).forEach(k => { if (k < cut) delete mine[k]; });
   persist();
