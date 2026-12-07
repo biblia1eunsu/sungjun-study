@@ -1327,7 +1327,9 @@ function hanjaDayIdxs(d, lv, offset) {
   const keyOf = function (it, i) { return (it.hjSet && it.hjSet.id) || it.grp || ('x' + i); };
   const keys = [];
   items.forEach(function (it, i) { const k = keyOf(it, i); if (keys.indexOf(k) < 0) keys.push(k); });
-  const k = (((dayNumber(d) + (offset || 0)) % keys.length) + keys.length) % keys.length;
+  const HANJA_START = '2026-12-07';   // 7급 세트 1번을 시작한 날
+  const since = dayNumber(d) - dayNumber(new Date(HANJA_START + 'T12:00:00+09:00'));
+  const k = (((since + (offset || 0)) % keys.length) + keys.length) % keys.length;
   const idxs = [];
   items.forEach(function (it, i) { if (keyOf(it, i) === keys[k]) idxs.push(i); });
   return idxs.slice(0, HANJA_PER_DAY);
@@ -3614,6 +3616,10 @@ document.addEventListener('click', (e) => {
       if (pick === q.ans) vq.correct++;
       if (vq.i + 1 >= (hit.v.quiz || []).length) saveVideoQuiz();
       renderVideos();
+      if (vq.i + 1 >= (hit.v.quiz || []).length) {
+        const r = document.querySelector('.vq-result');
+        if (r) r.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
       break;
     }
 
