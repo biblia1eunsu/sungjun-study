@@ -1132,7 +1132,7 @@ const LEVEL_GRADE = { 1: '초1 2학기', 2: '초2', 3: '초3', 4: '초4', 5: '�
 const LEVEL_NAME = { 1: '기본', 2: '한 걸음', 3: '두 걸음', 4: '깊이', 5: '더 깊이' };
 const LEVEL_ICON = { 1: '🌱', 2: '🌿', 3: '🌳', 4: '🌲', 5: '🏔️' };
 
-function levelCap(/* sid */) { return LEVEL_CAP; }
+function levelCap(sid) { return sid === 'hanja' ? 1 : LEVEL_CAP; }
 function levelBox(store, pid) { if (!store[pid]) store[pid] = {}; return store[pid]; }
 
 /* 오늘 이 아이가 이 과목에서 풀 단계 */
@@ -1190,7 +1190,7 @@ function levelChipHTML(sub) {
     : (s.ok ? '연속 정답 <b>' + s.ok + '/' + LEVEL_UP_STREAK + '</b> → 다음 단계까지 한 걸음'
       : (lv >= cap ? '지금은 준비된 가장 높은 단계예요. 계속 맞혀 봐요!' : '연속 ' + LEVEL_UP_STREAK + '개 맞히면 다음 단계로 올라가요'));
   return '<div class="lv-chip"><span class="lv-badge">' + LEVEL_ICON[lv] + ' ' + lv + '단계</span>' +
-    '<span class="lv-name">' + LEVEL_GRADE[lv] + ' · ' + LEVEL_NAME[lv] + '</span>' +
+    '<span class="lv-name">' + (sub.id === 'hanja' ? '한국어문회 7급' : LEVEL_GRADE[lv] + ' · ' + LEVEL_NAME[lv]) + '</span>' +
     '<span class="lv-dots">' + dots + '</span></div>' +
     '<div class="lv-note">' + note + '</div>';
 }
@@ -2894,7 +2894,7 @@ function renderSettings() {
     '<div class="set-card">' +
       '<h3>🌱 과목별 난이도 (자동 조절)</h3>' +
       '<p class="hint">모든 과목이 <b>초1 2학기(1단계)</b>에서 시작해요. 「오늘」 문제를 연속 ' + LEVEL_UP_STREAK + '개 맞히면 다음 날 한 단계 위로, 연속 ' + LEVEL_DOWN_STREAK + '번 틀리면 다음 날 한 단계 아래로 저절로 조절돼요. 단계는 이 폰에만 저장돼요.</p>' +
-      SUBJECTS.map(function (s) { const lv = levelOf(state.activeId, s.id); return '<div class="lv-row"><span class="n">' + s.emoji + ' ' + s.name + '</span><span class="v">' + LEVEL_ICON[lv] + ' ' + lv + '단계</span><span class="w">' + LEVEL_GRADE[lv] + '</span></div>'; }).join('') +
+      SUBJECTS.map(function (s) { const lv = levelOf(state.activeId, s.id); return '<div class="lv-row"><span class="n">' + s.emoji + ' ' + s.name + '</span><span class="v">' + LEVEL_ICON[lv] + ' ' + lv + '단계</span><span class="w">' + (s.id === 'hanja' ? '7급' : LEVEL_GRADE[lv]) + '</span></div>'; }).join('') +
     '</div>' +
 
     '<div class="set-card">' +
