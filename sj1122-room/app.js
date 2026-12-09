@@ -1,26 +1,15 @@
-/* 성준이 공부방 - 앱 로직 */
+/* 성준이 공부방 - 앱 로직 (2026-12 개편판)
+   - 저장 키(sungjun-study-v1)는 그대로 두고, 기존에 푼 기록은 지우지 않고 보존한다.
+   - 날짜별·일차별로 답을 따로 저장해, 일차를 옮겨도 기록이 사라지지 않는다. */
 (function () {
   'use strict';
 
   var DAYS = (window.STUDY_DAYS || []).slice().sort(function (a, b) { return a.day - b.day; });
   var STORE_KEY = 'sungjun-study-v1';
   var MOM_TOPIC = 'https://ntfy.sh/biblia-sj-mom-202611';
-  var KID_TOPIC = 'https://ntfy.sh/biblia-sj-kid-202611';
   var CYCLE = 30;
 
   var SUBJECTS = [
-    { key: 'math', label: '수학' },
-    { key: 'korean', label: '국어' },
-    { key: 'english', label: '영어' },
-    { key: 'hanja', label: '한자' },
-    { key: 'history', label: '한국사' },
-    { key: 'person', label: '위인' },
-    { key: 'science', label: '과학' }
-  ];
-
-  // 탭 순서: 일곱 과목 사이에 '국어영상'(김주혜 국어 쇼츠)을 넣는다.
-  // 국어영상은 과목 진행률(0/7)에는 넣지 않고 따로 표시한다.
-  var TABS = [
     { key: 'math', label: '수학' },
     { key: 'korean', label: '국어' },
     { key: 'shorts', label: '국어영상' },
@@ -31,7 +20,11 @@
     { key: 'science', label: '과학' }
   ];
 
+  var TABS = SUBJECTS.concat([{ key: 'record', label: '내 기록' }]);
+
   var SHORTS = (window.KIMJUHEA_SHORTS && window.KIMJUHEA_SHORTS.videos) || [];
+  var SQZ = (window.KIMJUHEA_SHORTS_QUIZ && window.KIMJUHEA_SHORTS_QUIZ.quiz) || {};
+  var STROKES = window.HANJA_STROKES || {};
 
   var WEEKDAY = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
 
@@ -39,21 +32,47 @@
 
   var S = loadState();
   var activeTab = 'math';
-  var hintOpen = {};
-  var shortsPick = null;      // 지난 영상을 직접 골랐을 때 그 번호 (null이면 오늘 볼 영상)
-  var shortsPlay = null;      // 지금 재생 중인 영상 id
-  var shortsListAll = false;  // 지난 영상 전체 펼치기
+  var hintOpen = {};        // 문제별로 몇 단계까지 열었는지 (0~3)
+  var shortsPick = null;    // 지난 영상을 직접 골랐을 때 그 번호
+  var shortsPlay = null;    // 지금 재생 중인 영상 id
+  var shortsListAll = false;
+  var histPlay = null;      // 한국사 영상 재생 중인 id
+  var modelOpen = {};       // 모범 답안 펼침 상태
+  var strokePlay = {};      // 획순 애니메이션 실행 표시
 
   function loadState() {
-    var fallback = { startDate: dateKey(new Date()), day: null, theme: null, records: {}, shorts: { watched: {} } };
+    var fallback = { v: 2, startDate: dateKey(new Date()), day: null, theme: null, records: {}, shorts: { watched: {}, qz: {} } };
     try {
       var raw = localStorage.getItem(STORE_KEY);
       if (!raw) return fallback;
       var parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object') return fallback;
+
+      // 원본은 따로 한 번만 백업해 둔다(문제가 생겨도 되돌릴 수 있게).
+      try {
+        if (!localStorage.getItem(STORE_KEY + '-backup')) localStorage.setItem(STORE_KEY + '-backup', raw);
+      } catch (e0) { /* 저장 공간 부족 등은 무시 */ }
+
+      parsed.v = 2;
       parsed.records = parsed.records || {};
-      if (!parsed.shorts || typeof parsed.shorts !== 'object') parsed.shorts = { watched: {} };
+
+      Object.keys(parsed.records).forEach(function (date) {
+        var r = parsed.records[date];
+        if (!r || typeof r !== 'object') return;
+        r.byDay = r.byDay || {};
+        var dayNum = r.day || 1;
+        // 옛 형식(ans/seen 한 벌)은 '개편 전 기록'으로 따로 보관한다.
+        // 지우지 않고 r.ans/r.seen 도 그대로 남겨 둔다.
+        if (!r.prev && r.ans && Object.keys(r.ans).length) {
+          r.prev = { day: dayNum, ans: r.ans, seen: r.seen || {} };
+        }
+        // 일차별 저장 칸은 비어 있는 상태로 시작한다(새 문제에 옛 답이 붙지 않게).
+        if (!r.byDay[dayNum]) r.byDay[dayNum] = { ans: {}, seen: {} };
+      });
+
+      if (!parsed.shorts || typeof parsed.shorts !== 'object') parsed.shorts = { watched: {}, qz: {} };
       if (!parsed.shorts.watched || typeof parsed.shorts.watched !== 'object') parsed.shorts.watched = {};
+      if (!parsed.shorts.qz || typeof parsed.shorts.qz !== 'object') parsed.shorts.qz = {};
       if (!parsed.startDate) parsed.startDate = dateKey(new Date());
       return parsed;
     } catch (e) {
@@ -62,7 +81,7 @@
   }
 
   function saveState() {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { /* 저장 공간 부족 등은 무시 */ }
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { /* 무시 */ }
   }
 
   function dateKey(d) {
@@ -71,97 +90,119 @@
     var dd = ('0' + d.getDate()).slice(-2);
     return y + '-' + m + '-' + dd;
   }
-
   function todayKey() { return dateKey(new Date()); }
 
-  /* ---------------- 김주혜 국어 쇼츠 (하루 1편) ---------------- */
-
-  function shortsWatched() {
-    if (!S.shorts || typeof S.shorts !== 'object') S.shorts = {};
-    if (!S.shorts.watched || typeof S.shorts.watched !== 'object') S.shorts.watched = {};
-    return S.shorts.watched;
-  }
-
-  // 아직 안 본 첫 영상의 번호. 모두 봤으면 -1.
-  function shortsNextIndex() {
-    var w = shortsWatched();
-    for (var i = 0; i < SHORTS.length; i++) { if (!w[SHORTS[i].id]) return i; }
-    return -1;
-  }
-
-  function shortsIndexById(id) {
-    for (var i = 0; i < SHORTS.length; i++) { if (SHORTS[i].id === id) return i; }
-    return -1;
-  }
-
-  function shortsSeenCount() {
-    var w = shortsWatched(), n = 0;
-    for (var k in w) { if (shortsIndexById(k) >= 0) n++; }
-    return n;
-  }
-
-  function shortsTodayCount() {
-    var w = shortsWatched(), t = todayKey(), n = 0;
-    for (var k in w) { if (w[k] === t && shortsIndexById(k) >= 0) n++; }
-    return n;
-  }
-
-  function shortsDoneToday() { return shortsTodayCount() > 0; }
-
-  function shortsDateLabel(key) {
-    if (!key || key.length < 10) return '';
-    return (Number(key.slice(5, 7))) + '월 ' + (Number(key.slice(8, 10))) + '일';
-  }
-
-  function dayDiff(a, b) {
-    var pa = a.split('-').map(Number);
-    var pb = b.split('-').map(Number);
-    var t1 = Date.UTC(pa[0], pa[1] - 1, pa[2]);
-    var t2 = Date.UTC(pb[0], pb[1] - 1, pb[2]);
-    return Math.round((t1 - t2) / 86400000);
-  }
-
-  function recommendedDay() {
-    var gap = dayDiff(todayKey(), S.startDate);
-    if (!isFinite(gap) || gap < 0) gap = 0;
-    return (gap % CYCLE) + 1;
-  }
-
-  function studiedDates() {
-    return Object.keys(S.records).filter(function (k) {
-      var r = S.records[k];
-      return r && r.ans && Object.keys(r.ans).length > 0;
-    });
-  }
-
-  // 이어서 풀 날짜: 지금까지 공부한 날 수 + 1 (30일차를 넘으면 30일차에서 반복)
-  function nextDayNumber() {
-    var n = studiedDates().length + 1;
-    return Math.min(CYCLE, Math.max(1, n));
-  }
-
-  function cur() {
+  function todayRec() {
     var key = todayKey();
-    if (!S.records[key]) {
-      S.records[key] = { day: null, ans: {}, seen: {}, notified: false };
-    }
-    var rec = S.records[key];
-    if (!rec.ans) rec.ans = {};
-    if (!rec.seen) rec.seen = {};
-    if (!rec.day) rec.day = nextDayNumber();
-    return rec;
+    if (!S.records[key]) S.records[key] = { day: null, notified: false, byDay: {} };
+    var r = S.records[key];
+    r.byDay = r.byDay || {};
+    if (!r.day) { r.day = nextDayNumber(); S.day = r.day; saveState(); }
+    return r;
   }
+
+  function bucket(dayNum) {
+    var r = todayRec();
+    if (!r.byDay[dayNum]) r.byDay[dayNum] = { ans: {}, seen: {} };
+    var b = r.byDay[dayNum];
+    b.ans = b.ans || {};
+    b.seen = b.seen || {};
+    return b;
+  }
+
+  function currentDay() { return todayRec().day || 1; }
+  function ansBox() { return bucket(currentDay()); }
 
   function dayData(n) {
     for (var i = 0; i < DAYS.length; i++) { if (DAYS[i].day === n) return DAYS[i]; }
     return DAYS[0];
   }
-
-  function currentDay() { return cur().day || 1; }
-
   function thisDay() { return dayData(currentDay()); }
 
-  /* ---------------- grading helpers ---------------- */
+  function hasAnswers(r) {
+    if (!r) return false;
+    if (r.prev && r.prev.ans && Object.keys(r.prev.ans).length) return true;
+    var b = r.byDay || {};
+    for (var d in b) { if (b[d] && b[d].ans && Object.keys(b[d].ans).length) return true; }
+    return false;
+  }
+
+  function studiedDates() {
+    return Object.keys(S.records).filter(function (k) { return hasAnswers(S.records[k]); });
+  }
+
+  function nextDayNumber() {
+    var n = studiedDates().length + 1;
+    return Math.min(CYCLE, Math.max(1, n));
+  }
+
+  /* ---------------- 판정 도우미 ---------------- */
+
+  function allAnswered(ans, prefix, total) {
+    for (var i = 0; i < total; i++) { if (ans[prefix + i] === undefined) return false; }
+    return true;
+  }
+
+  function shortsQuizDone(id) {
+    var q = SQZ[id];
+    if (!q || !q.length) return !!((S.shorts.watched || {})[id]);
+    var a = (S.shorts.qz || {})[id] || {};
+    for (var i = 0; i < q.length; i++) { if (a[i] === undefined) return false; }
+    return true;
+  }
+
+  function shortsDoneOn(dateStr) {
+    var w = S.shorts.watched || {};
+    for (var id in w) {
+      if (w[id] === dateStr && shortsQuizDone(id)) return true;
+    }
+    return false;
+  }
+
+  function doneMap(dayNum, b, dateStr) {
+    var d = dayData(dayNum);
+    var ans = (b && b.ans) || {};
+    var seen = (b && b.seen) || {};
+    var travel = [0, 1, 2, 3, 4].every(function (i) { return !!seen['t' + i]; });
+    return {
+      math: allAnswered(ans, 'm', 3),
+      korean: allAnswered(ans, 'k', 3),
+      shorts: dateStr ? shortsDoneOn(dateStr) : shortsQuizDone(currentShortVideo().id),
+      english: travel && allAnswered(ans, 'eq', 2),
+      hanja: !!(d.hanja && d.hanja.quiz && allAnswered(ans, 'j', d.hanja.quiz.length)),
+      history: allAnswered(ans, 'h', (d.history.quiz || []).length),
+      person: allAnswered(ans, 'p', 3),
+      science: allAnswered(ans, 's', 3) && ans.st0 !== undefined
+    };
+  }
+
+  function progressNow() {
+    var b = ansBox();
+    var done = doneMap(currentDay(), b, todayKey());
+    var n = SUBJECTS.filter(function (s) { return done[s.key]; }).length;
+    return { done: done, count: n, total: SUBJECTS.length, bucket: b };
+  }
+
+  function streak() {
+    var n = 0;
+    var d = new Date();
+    function studied(key) {
+      var r = S.records[key];
+      if (!r) return false;
+      var b = r.byDay || {};
+      for (var dn in b) {
+        var dm = doneMap(Number(dn), b[dn], key);
+        if (SUBJECTS.some(function (s) { return dm[s.key]; })) return true;
+      }
+      return false;
+    }
+    if (!studied(dateKey(d))) d.setDate(d.getDate() - 1);
+    var guard = 0;
+    while (studied(dateKey(d)) && guard < 400) { n++; d.setDate(d.getDate() - 1); guard++; }
+    return n;
+  }
+
+  /* ---------------- 채점 ---------------- */
 
   function norm(s) {
     return String(s == null ? '' : s)
@@ -182,10 +223,6 @@
       return isFinite(v) ? v : null;
     }
     if (/^-?\d+(\.\d+)?$/.test(t)) return parseFloat(t);
-    if (/^\d+과\d+\/\d+$/.test(t)) {
-      var m = t.match(/^(\d+)과(\d+)\/(\d+)$/);
-      return Number(m[1]) + Number(m[2]) / Number(m[3]);
-    }
     return null;
   }
 
@@ -201,81 +238,142 @@
     return false;
   }
 
-  function scoreOf(rec, prefix, total) {
+  // 주관식: 정답 낱말이 들어 있으면 맞음
+  function subjOk(input, answers) {
+    var n = norm(input).replace(/[!?~"'·]/g, '');
+    if (!n) return false;
+    for (var i = 0; i < (answers || []).length; i++) {
+      var a = norm(answers[i]).replace(/[!?~"'·]/g, '');
+      if (!a) continue;
+      if (n.indexOf(a) >= 0) return true;
+      if (a.indexOf(n) >= 0 && n.length >= 2) return true;
+    }
+    return false;
+  }
+
+  function hashSeed(str) {
+    var h = 2166136261;
+    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  }
+  function rng(seed) {
+    return function () {
+      seed |= 0;
+      seed = seed + 0x6D2B79F5 | 0;
+      var t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  function shuffledQuiz(quiz, seedBase) {
+    return quiz.map(function (q, qi) {
+      var r = rng(hashSeed(seedBase + ':' + qi));
+      var order = q.choices.map(function (c, i) { return i; });
+      for (var i = order.length - 1; i > 0; i--) {
+        var j = Math.floor(r() * (i + 1));
+        var tmp = order[i]; order[i] = order[j]; order[j] = tmp;
+      }
+      return { q: q.q, choices: order.map(function (i) { return q.choices[i]; }), answer: order.indexOf(q.answer), explain: q.explain };
+    });
+  }
+
+  function koreanQuiz(d) {
+    if (!d.korean) return [];
+    return [d.korean.grammar.quiz].concat(d.korean.reading.questions);
+  }
+
+  function quizFor(dayNum, prefix) {
+    var d = dayData(dayNum);
+    var base = 'd' + d.day + ':' + prefix;
+    if (prefix === 'k') return shuffledQuiz(koreanQuiz(d), base);
+    if (prefix === 'eq') return shuffledQuiz(d.english.news.quiz || [], base);
+    if (prefix === 'j') return shuffledQuiz((d.hanja && d.hanja.quiz) || [], base);
+    if (prefix === 'h') return shuffledQuiz(d.history.quiz || [], base);
+    if (prefix === 's') return shuffledQuiz(d.science.quiz || [], base);
+    return [];
+  }
+
+  function quizList(prefix) { return quizFor(currentDay(), prefix); }
+
+  function findQuizFor(dayNum, key) {
+    var prefix = key.replace(/\d+$/, '');
+    var idx = Number(key.replace(/\D+/g, ''));
+    var list = quizFor(dayNum, prefix);
+    return (list && list[idx]) ? list[idx] : null;
+  }
+
+  function scoreOf(ans, prefix, total) {
     var correct = 0, answered = 0;
     for (var i = 0; i < total; i++) {
-      var v = rec.ans[prefix + i];
+      var v = ans[prefix + i];
       if (v === undefined) continue;
       answered++;
-      if (prefix === 'm') {
-        if (v && v.ok) correct++;
-      } else {
-        var q = findQuiz(prefix + i);
+      if (prefix === 'm') { if (v && v.ok) correct++; }
+      else {
+        var q = findQuizFor(currentDay(), prefix + i);
         if (q && v === q.answer) correct++;
       }
     }
-    return { correct: correct, answered: answered };
+    return { correct: correct, answered: answered, total: total };
   }
 
-  function doneOf(rec) {
-    var a = rec.ans, seen = rec.seen || {};
-    var math = [0, 1, 2].every(function (i) { return a['m' + i] !== undefined; });
-    var korean = [0, 1, 2].every(function (i) { return a['k' + i] !== undefined; });
-    var travel = [0, 1, 2, 3, 4].every(function (i) { return !!seen['t' + i]; });
-    var english = travel && a.eq0 !== undefined && a.eq1 !== undefined;
-    var history = true;
-    for (var i = 0; i < 10; i++) { if (a['h' + i] === undefined) { history = false; break; } }
-    var person = a.p0 !== undefined && a.p1 !== undefined;
-    var science = a.s0 !== undefined && a.s1 !== undefined;
-    return { math: math, korean: korean, english: english, history: history, person: person, science: science };
-  }
-
-  function progressNow() {
-    var rec = cur();
-    var done = doneOf(rec);
-    var n = SUBJECTS.filter(function (s) { return done[s.key]; }).length;
-    return { done: done, count: n };
-  }
-
-  function streak() {
-    var n = 0;
-    var d = new Date();
-    function studied(key) {
-      var r = S.records[key];
-      if (!r) return false;
-      var dn = doneOf(r);
-      return dn.math || dn.korean || dn.english || dn.history || dn.person || dn.science;
+  function subjScore(ans, prefix, total) {
+    var answered = 0, ok = 0;
+    for (var i = 0; i < total; i++) {
+      var v = ans[prefix + i];
+      if (v === undefined) continue;
+      answered++;
+      if (v && v.ok) ok++;
     }
-    if (!studied(dateKey(d))) d.setDate(d.getDate() - 1);
-    var guard = 0;
-    while (studied(dateKey(d)) && guard < 400) {
-      n++;
-      d.setDate(d.getDate() - 1);
-      guard++;
-    }
-    return n;
+    return { answered: answered, ok: ok, total: total };
   }
 
   /* ---------------- html helpers ---------------- */
 
   function esc(s) {
     return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
   var toastTimer = null;
   function toast(msg) {
     var el = document.getElementById('toast');
+    if (!el) return;
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { el.classList.remove('show'); }, 2600);
   }
 
-  /* ---------------- render: header & tabs ---------------- */
+  /* ---------------- header ---------------- */
+
+  function subjectScoreText(key, b) {
+    var ans = b.ans || {};
+    if (key === 'math') { var m = scoreOf(ans, 'm', 3); return m.answered ? m.correct + '/3' : ''; }
+    if (key === 'korean') { var k = scoreOf(ans, 'k', 3); return k.answered ? k.correct + '/3' : ''; }
+    if (key === 'english') { var e = scoreOf(ans, 'eq', 2); return e.answered ? e.correct + '/2' : ''; }
+    if (key === 'hanja') { var j = scoreOf(ans, 'j', 4); return j.answered ? j.correct + '/4' : ''; }
+    if (key === 'history') {
+      var d = thisDay();
+      var h = scoreOf(ans, 'h', (d.history.quiz || []).length);
+      return h.answered ? h.correct + '/' + h.total : '';
+    }
+    if (key === 'person') { var p = subjScore(ans, 'p', 3); return p.answered ? p.answered + '/3' : ''; }
+    if (key === 'science') {
+      var s = scoreOf(ans, 's', 3);
+      var n = s.answered + (ans.st0 !== undefined ? 1 : 0);
+      return n ? s.correct + '+' + (ans.st0 !== undefined ? 1 : 0) + '/4' : '';
+    }
+    if (key === 'shorts') {
+      var v = currentShortVideo();
+      var q = SQZ[v.id] || [];
+      var a = (S.shorts.qz || {})[v.id] || {};
+      var done = 0;
+      for (var i = 0; i < q.length; i++) { if (a[i] !== undefined) done++; }
+      return done ? done + '/' + q.length : '';
+    }
+    return '';
+  }
 
   function renderHeader() {
     var now = new Date();
@@ -285,21 +383,19 @@
       ' · 한 달 코스 ' + CYCLE + '일 중 ' + d.day + '일차';
 
     var p = progressNow();
-    document.getElementById('progText').textContent = p.count + ' / ' + SUBJECTS.length;
-    document.getElementById('progBar').style.width = (p.count / SUBJECTS.length * 100) + '%';
+    document.getElementById('progText').textContent = p.count + ' / ' + p.total;
+    document.getElementById('progBar').style.width = (p.count / p.total * 100) + '%';
     var bar = document.querySelector('.bar');
-    if (bar) bar.setAttribute('aria-valuenow', String(p.count));
+    if (bar) { bar.setAttribute('aria-valuemax', String(p.total)); bar.setAttribute('aria-valuenow', String(p.count)); }
 
-    var st = streak();
-    document.getElementById('streakText').textContent = st + '일';
-
+    document.getElementById('streakText').textContent = streak() + '일';
     document.getElementById('dayNum').textContent = d.day + '일차';
     document.getElementById('dayTheme').textContent = d.theme;
 
     document.getElementById('prevDay').disabled = d.day <= 1;
     document.getElementById('nextDay').disabled = d.day >= CYCLE;
 
-    var rec = cur();
+    var rec = todayRec();
     var notifyBtn = document.getElementById('notifyBtn');
     if (rec.notified) {
       notifyBtn.textContent = '엄마에게 다시 알리기';
@@ -308,12 +404,20 @@
       notifyBtn.textContent = '오늘 공부 완료! 엄마에게 알리기';
       notifyBtn.classList.remove('sent');
     }
-
     var hint = document.getElementById('notifyHint');
-    if (p.count === SUBJECTS.length) {
-      hint.textContent = SUBJECTS.length + '과목 모두 끝냈어요. 알림을 보내면 엄마 폰으로 알림이 가요.';
-    } else {
-      hint.textContent = '오늘 ' + (SUBJECTS.length - p.count) + '과목이 남았어요. 다 끝내면 자동으로 알림이 가요.';
+    if (p.count === p.total) hint.textContent = p.total + '과목 모두 끝냈어요. 알림을 보내면 엄마 폰으로 알림이 가요.';
+    else hint.textContent = '오늘 ' + (p.total - p.count) + '과목이 남았어요. 다 끝내면 자동으로 알림이 가요.';
+
+    // 한눈에 보는 완료 배지
+    var badge = document.getElementById('subjectBadges');
+    if (badge) {
+      badge.innerHTML = SUBJECTS.map(function (s) {
+        var done = !!p.done[s.key];
+        var sc = subjectScoreText(s.key, p.bucket);
+        return '<button class="subj-chip' + (done ? ' done' : '') + '" data-act="tab" data-tab="' + s.key + '">' +
+          '<span class="chip-mark">' + (done ? '✓' : '○') + '</span>' + esc(s.label) +
+          (sc ? '<span class="chip-score">' + esc(sc) + '</span>' : '') + '</button>';
+      }).join('');
     }
   }
 
@@ -322,57 +426,67 @@
     var nav = document.getElementById('tabs');
     nav.innerHTML = TABS.map(function (s) {
       var on = s.key === activeTab;
-      var done = s.key === 'shorts' ? shortsDoneToday() : !!p.done[s.key];
+      var done = s.key === 'record' ? false : !!p.done[s.key];
       return '<button class="tab' + (done ? ' done' : '') + '" role="tab" data-act="tab" data-tab="' + s.key +
         '" aria-selected="' + (on ? 'true' : 'false') + '">' +
         '<span class="dot" aria-hidden="true"></span>' + esc(s.label) + '</button>';
     }).join('');
   }
 
-  /* ---------------- render: math ---------------- */
+  /* ---------------- 수학 ---------------- */
 
   function renderMath() {
     var d = thisDay();
     var m = d.math;
-    var rec = cur();
+    var b = ansBox();
+    var rec = b.ans;
     var html = '';
     html += '<section class="card">';
-    html += '<span class="eyebrow">최상위 사고력 수학</span>';
+    html += '<span class="eyebrow">최상위 사고력 수학 · 초5 심화</span>';
     html += '<h2 class="topic-title">' + esc(m.topic) + '</h2>';
     html += '<p class="lead">' + esc(m.intro) + '</p>';
     html += '</section>';
 
-    html += '<div class="section-head"><h2>오늘의 3문제</h2><span>정답을 확인하면 풀이가 열려요</span></div>';
+    html += '<div class="section-head"><h2>오늘의 3문제</h2><span>힌트를 한 단계씩 열어 보세요</span></div>';
 
     m.problems.forEach(function (p, i) {
       var key = 'm' + i;
-      var ans = rec.ans[key];
+      var a = rec[key];
+      var open = hintOpen[key] || 0;
       html += '<section class="card problem">';
       html += '<div class="p-head"><span class="level ' + esc(p.level) + '">' + esc(p.level) + '</span>' +
         '<span class="p-num">문제 ' + (i + 1) + ' / 3</span></div>';
-      html += '<p class="q">' + esc(p.q) + '</p>';
+      html += '<p class="q">' + esc(p.q).replace(/\n/g, '<br>') + '</p>';
 
-      if (ans === undefined) {
+      if (a === undefined) {
         html += '<form class="answer-row" data-act="math" data-key="' + key + '">' +
           '<input type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" ' +
           'placeholder="답을 입력하세요 (예: 3/4, 12)" aria-label="문제 ' + (i + 1) + ' 답">' +
           '<button class="btn" type="submit">확인</button></form>';
       } else {
-        html += '<p class="verdict ' + (ans.ok ? 'ok' : 'no') + '">' +
-          (ans.ok ? '정답입니다.' : '다시 생각해 볼까요? 내 답: ' + esc(ans.v)) + '</p>';
+        html += '<p class="verdict ' + (a.ok ? 'ok' : 'no') + '">' +
+          (a.ok ? '✓ 정답입니다.' : '✗ 다시 생각해 볼까요? 내 답: ' + esc(a.v)) + '</p>';
       }
 
-      html += '<div class="hint-box"' + (hintOpen[key] ? '' : ' hidden') + '><b>힌트</b> ' + esc(p.hint) + '</div>';
-      if (ans !== undefined) {
+      // 단계별 힌트
+      html += '<div class="hints">';
+      for (var h = 0; h < open && h < p.hints.length; h++) {
+        html += '<div class="hint-step"><b>' + (h + 1) + '단계 힌트</b><span>' + esc(p.hints[h]) + '</span></div>';
+      }
+      html += '<div class="hint-actions">';
+      if (open < p.hints.length) {
+        html += '<button class="btn ghost small" data-act="hintNext" data-key="' + key + '">' +
+          '힌트 ' + (open + 1) + '단계 보기</button>';
+      }
+      if (open > 0) {
+        html += '<button class="mini" data-act="hintClose" data-key="' + key + '">힌트 접기</button>';
+      }
+      html += '</div></div>';
+
+      if (a !== undefined) {
         html += '<div class="solution"><b>풀이</b>' + esc(p.solution) + '</div>';
+        html += '<div class="row-actions"><button class="btn ghost small" data-act="retry" data-key="' + key + '">다시 풀기</button></div>';
       }
-      html += '<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">';
-      html += '<button class="btn ghost small" data-act="hint" data-key="' + key + '">' +
-        (hintOpen[key] ? '힌트 닫기' : '힌트 보기') + '</button>';
-      if (ans !== undefined) {
-        html += '<button class="btn ghost small" data-act="retry" data-key="' + key + '">다시 풀기</button>';
-      }
-      html += '</div>';
       html += '</section>';
     });
 
@@ -383,12 +497,13 @@
     return html;
   }
 
-  /* ---------------- render: english ---------------- */
+  /* ---------------- 영어 ---------------- */
 
   function renderEnglish() {
     var d = thisDay();
     var e = d.english;
-    var rec = cur();
+    var b = ansBox();
+    var rec = b.ans, seen = b.seen;
     var html = '';
 
     html += '<div class="section-head"><h2>여행 영어</h2><span>2027년 1월, 발리에서 쓸 5문장</span></div>';
@@ -396,14 +511,13 @@
     html += '<span class="eyebrow">' + esc(e.travel.theme) + '</span>';
     html += '<p class="lead">발음 버튼을 눌러 듣고, 해석 보기로 뜻을 확인하세요.</p>';
     e.travel.items.forEach(function (it, i) {
-      var open = !!rec.seen['t' + i];
+      var open = !!seen['t' + i];
       html += '<div class="sentence' + (open ? ' open' : '') + '">';
       html += '<span class="num">' + (i + 1) + '</span>';
       html += '<div class="body"><div class="en">' + esc(it.en) + '</div><div class="ko">' + esc(it.ko) + '</div></div>';
       html += '<div class="tools">';
       html += '<button class="mini" data-act="speak" data-i="' + i + '" aria-label="' + (i + 1) + '번 문장 발음 듣기">발음</button>';
-      html += '<button class="mini' + (open ? ' on' : '') + '" data-act="reveal" data-k="t' + i + '">' +
-        (open ? '해석 닫기' : '해석 보기') + '</button>';
+      html += '<button class="mini' + (open ? ' on' : '') + '" data-act="reveal" data-k="t' + i + '">' + (open ? '해석 닫기' : '해석 보기') + '</button>';
       html += '</div></div>';
     });
     html += '</section>';
@@ -416,14 +530,13 @@
     html += '<p class="news-meta">' + esc(n.source) + ' · 오늘의 기사</p>';
     n.body.forEach(function (s, i) {
       var k = 'n' + i;
-      var open = !!rec.seen[k];
+      var open = !!seen[k];
       html += '<div class="sentence' + (open ? ' open' : '') + '">';
       html += '<span class="num">' + (i + 1) + '</span>';
       html += '<div class="body"><div class="en">' + esc(s.en) + '</div><div class="ko">' + esc(s.ko) + '</div></div>';
       html += '<div class="tools">';
       html += '<button class="mini" data-act="speakText" data-k="news' + i + '" aria-label="문장 발음 듣기">발음</button>';
-      html += '<button class="mini' + (open ? ' on' : '') + '" data-act="reveal" data-k="' + k + '">' +
-        (open ? '해석 닫기' : '해석 보기') + '</button>';
+      html += '<button class="mini' + (open ? ' on' : '') + '" data-act="reveal" data-k="' + k + '">' + (open ? '해석 닫기' : '해석 보기') + '</button>';
       html += '</div></div>';
     });
     html += '<div class="words">' + n.words.map(function (w) {
@@ -433,104 +546,163 @@
 
     html += '<div class="section-head"><h2>독해 확인 퀴즈</h2><span>2문항</span></div>';
     html += '<section class="card">' + quizHtml(quizList('eq'), 'eq', rec) + '</section>';
-
     html += doneFlag('english');
     return html;
   }
 
-  /* ---------------- render: history ---------------- */
+  /* ---------------- 한국사 ---------------- */
 
   function renderHistory() {
     var d = thisDay();
     var h = d.history;
-    var rec = cur();
+    var b = ansBox();
+    var rec = b.ans;
     var html = '';
 
     html += '<section class="card">';
-    html += '<span class="eyebrow">EBS 스토리 한국사</span>';
-    html += '<h2 class="topic-title">' + esc(h.era) + '</h2>';
-    html += '<p class="lead">' + esc(h.focus) + '</p>';
-    html += '<div class="links">';
-    html += '<a class="link-btn primary" href="' + esc(h.ebs) + '" target="_blank" rel="noopener">EBS 초등 스토리 한국사</a>';
-    html += '<a class="link-btn" href="https://www.youtube.com/results?search_query=' + encodeURIComponent(h.yt) +
-      '" target="_blank" rel="noopener">유튜브에서 찾아보기</a>';
+    html += '<span class="eyebrow">' + esc(h.era) + '</span>';
+    html += '<h2 class="topic-title">' + esc(h.focus) + '</h2>';
+    html += '<p class="lead">영상을 먼저 보고, 아래 문제로 확인해요. 한국사능력검정시험 유형으로 만들었어요.</p>';
+
+    var playing = histPlay === h.video.id;
+    if (playing) {
+      html += '<div class="hist-frame is-playing"><iframe src="https://www.youtube.com/embed/' + h.video.id +
+        '?autoplay=1&playsinline=1&rel=0&modestbranding=1" title="' + esc(h.video.title) + '" allowfullscreen ' +
+        'allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" ' +
+        'referrerpolicy="strict-origin-when-cross-origin"></iframe></div>';
+    } else {
+      html += '<div class="hist-frame" role="button" tabindex="0" data-act="histPlay" data-id="' + h.video.id + '" aria-label="영상 재생: ' + esc(h.video.title) + '">' +
+        '<img src="https://i.ytimg.com/vi/' + h.video.id + '/hqdefault.jpg" alt="" loading="lazy" referrerpolicy="no-referrer">' +
+        '<span class="hist-play" aria-hidden="true"><svg viewBox="0 0 24 24" width="30" height="30" fill="currentColor"><path d="M8 5.3v13.4L19 12z"/></svg></span>' +
+        '<span class="hist-tag">' + esc(h.video.channel) + '</span></div>';
+    }
+    html += '<h3 class="hist-title">' + esc(h.video.title) + '</h3>';
+    html += '<div class="hist-actions">';
+    html += '<a class="link-btn" href="https://www.youtube.com/watch?v=' + h.video.id + '" target="_blank" rel="noopener">유튜브 앱에서 크게 보기</a>';
     html += '</div>';
     html += '<ul class="points">' + h.points.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul>';
     html += '</section>';
 
-    html += '<div class="section-head"><h2>핵심 퀴즈 10문제</h2><span>답을 고르면 바로 채점돼요</span></div>';
-    html += '<section class="card">' + quizHtml(quizList('h'), 'h', rec) + scoreRow(rec, 'h', 10) + '</section>';
+    var qs = quizList('h');
+    html += '<div class="section-head"><h2>한국사능력검정시험 대비 ' + qs.length + '문제</h2><span>5지선다 · 답을 고르면 바로 채점</span></div>';
+    html += '<section class="card">' + quizHtml(qs, 'h', rec) + scoreRow(rec, 'h', qs.length) + '</section>';
     html += doneFlag('history');
     return html;
   }
 
-  /* ---------------- render: person ---------------- */
+  /* ---------------- 위인 ---------------- */
 
   function renderPerson() {
     var d = thisDay();
     var p = d.person;
-    var rec = cur();
+    var b = ansBox();
     var html = '';
 
-    html += '<div class="section-head"><h2>오늘의 인물</h2><span>1명</span></div>';
+    html += '<div class="section-head"><h2>오늘의 인물</h2><span>긴 이야기 1편</span></div>';
     html += '<section class="card">';
     html += '<div class="person-head">';
     html += '<div class="person-badge" aria-hidden="true">' + esc(String(p.name).slice(0, 1)) + '</div>';
     html += '<div><h3 class="person-name">' + esc(p.name) + '</h3>';
     html += '<p class="person-meta">' + esc(p.life) + ' · ' + esc(p.tag) + '</p></div></div>';
-    html += '<p class="body-text">' + esc(p.summary) + '</p>';
+    html += '<div class="story">' + p.story.map(function (para) { return '<p class="body-text">' + esc(para) + '</p>'; }).join('') + '</div>';
     html += '<ul class="facts">' + p.facts.map(function (f) { return '<li>' + esc(f) + '</li>'; }).join('') + '</ul>';
     html += '</section>';
 
-    html += '<div class="section-head"><h2>확인 퀴즈</h2><span>2문항</span></div>';
-    html += '<section class="card">' + quizHtml(quizList('p'), 'p', rec) + '</section>';
+    html += '<div class="section-head"><h2>주관식 3문제</h2><span>내 말로 써 보고 모범 답안과 비교해요</span></div>';
+    html += '<section class="card">' + p.questions.map(function (q, i) { return subjHtml(q, 'p' + i, b.ans); }).join('') + '</section>';
     html += doneFlag('person');
     return html;
   }
 
-  /* ---------------- render: science ---------------- */
+  /* ---------------- 과학 ---------------- */
 
   function renderScience() {
     var d = thisDay();
     var s = d.science;
-    var rec = cur();
+    var b = ansBox();
     var html = '';
 
-    html += '<div class="section-head"><h2>과학·시사 상식</h2><span>1분 읽기</span></div>';
+    html += '<div class="section-head"><h2>과학 이야기</h2><span>발견의 역사 · 실험 · 원리</span></div>';
     html += '<section class="card">';
-    html += '<span class="eyebrow">1분 읽기</span>';
+    html += '<span class="eyebrow">과학영재원 도전 · 초5 심화</span>';
     html += '<h2 class="topic-title">' + esc(s.title) + '</h2>';
     html += '<p class="lead">' + esc(s.summary) + '</p>';
-    html += '<p class="body-text">' + esc(s.body) + '</p>';
+    html += '<div class="story">' + s.story.map(function (para) { return '<p class="body-text">' + esc(para) + '</p>'; }).join('') + '</div>';
     html += '</section>';
 
-    html += '<div class="section-head"><h2>상식 퀴즈</h2><span>2문항</span></div>';
-    html += '<section class="card">' + quizHtml(quizList('s'), 's', rec) + '</section>';
+    html += '<div class="section-head"><h2>탐구 퀴즈 3문항</h2><span>5지선다</span></div>';
+    html += '<section class="card">' + quizHtml(quizList('s'), 's', b.ans) + '</section>';
+
+    html += '<div class="section-head"><h2>서술형 탐구 1문항</h2><span>근거를 들어 설명</span></div>';
+    html += '<section class="card">' + subjHtml(s.think, 'st0', b.ans) + '</section>';
     html += doneFlag('science');
     return html;
   }
 
-  /* ---------------- render: hanja (한국어문회 6급) ---------------- */
+  /* ---------------- 한자 ---------------- */
+
+  function strokePath(pts) {
+    var p = [];
+    for (var i = 0; i + 1 < pts.length; i += 2) p.push([pts[i], pts[i + 1]]);
+    if (p.length < 2) return '';
+    if (p.length === 2) return 'M' + p[0][0] + ' ' + p[0][1] + 'L' + p[1][0] + ' ' + p[1][1];
+    var d = 'M' + p[0][0] + ' ' + p[0][1];
+    for (var j = 1; j < p.length - 1; j++) {
+      var ax = p[j][0] - p[j - 1][0], ay = p[j][1] - p[j - 1][1];
+      var bx = p[j + 1][0] - p[j][0], by = p[j + 1][1] - p[j][1];
+      var la = Math.sqrt(ax * ax + ay * ay), lb = Math.sqrt(bx * bx + by * by);
+      var cos = (la > 0 && lb > 0) ? (ax * bx + ay * by) / (la * lb) : 0;
+      if (cos < 0.72) d += 'L' + p[j][0] + ' ' + p[j][1];
+      else {
+        var mx = (p[j][0] + p[j + 1][0]) / 2, my = (p[j][1] + p[j + 1][1]) / 2;
+        d += 'Q' + p[j][0] + ' ' + p[j][1] + ' ' + mx + ' ' + my;
+      }
+    }
+    d += 'L' + p[p.length - 1][0] + ' ' + p[p.length - 1][1];
+    return d;
+  }
+
+  function hanjaSVG(ch) {
+    var s = STROKES[ch];
+    if (!s || !s.strokes || !s.strokes.length) {
+      return '<svg class="hj-svg" viewBox="0 0 100 100" role="img" aria-label="' + esc(ch) + '"><text x="50" y="72" text-anchor="middle" font-size="72">' + esc(ch) + '</text></svg>';
+    }
+    var paths = s.strokes.map(function (pts, k) {
+      return '<path class="st" data-k="' + k + '" d="' + strokePath(pts) + '"/>';
+    }).join('');
+    var nums = s.strokes.map(function (pts, k) {
+      return '<text class="st-num" x="' + (pts[0] + 3) + '" y="' + (pts[1] - 3) + '">' + (k + 1) + '</text>';
+    }).join('');
+    return '<svg class="hj-svg" viewBox="0 0 100 100" role="img" aria-label="' + esc(ch) + ' 쓰는 순서">' +
+      '<rect class="gr" x="4" y="4" width="92" height="92" rx="8"/>' +
+      '<line class="gd" x1="50" y1="4" x2="50" y2="96"/><line class="gd" x1="4" y1="50" x2="96" y2="50"/>' +
+      '<line class="gx" x1="4" y1="4" x2="96" y2="96"/><line class="gx" x1="96" y1="4" x2="4" y2="96"/>' +
+      paths + nums + '</svg>';
+  }
 
   function renderHanja() {
     var d = thisDay();
     var h = d.hanja;
-    var rec = cur();
-    if (!h) {
-      return '<section class="card"><p class="q">오늘 한자 자료를 준비 중이에요.</p></section>';
-    }
+    var b = ansBox();
+    if (!h) return '<section class="card"><p class="q">오늘 한자 자료를 준비 중이에요.</p></section>';
     var html = '';
     html += '<section class="card">';
     html += '<span class="eyebrow">' + esc(h.level) + ' · ' + esc(h.topic) + '</span>';
     html += '<h2 class="topic-title">오늘의 한자 5자</h2>';
-    html += '<p class="lead">' + esc(h.intro) + '</p>';
+    html += '<p class="lead">' + esc(h.intro) + ' 각 한자의 번호와 화살표 순서를 보며 손으로 써 보세요.</p>';
     html += '</section>';
 
-    html += '<div class="hanja-grid">' + h.chars.map(function (c) {
+    html += '<div class="hanja-grid">' + h.chars.map(function (c, ci) {
+      var st = STROKES[c.c] || {};
+      var steps = st.steps || [];
       return '<div class="hanja-card">' +
-        '<div class="hanja-char">' + esc(c.c) + '</div>' +
-        '<div class="hanja-hun">' + esc(c.hun) + ' ' + esc(c.eum) + '</div>' +
-        '<div class="hanja-meta">부수 ' + esc(c.bushu) + '(' + esc(c.bushu_name) + ') · ' + c.strokes + '획</div>' +
+        '<div class="hj-wrap">' + hanjaSVG(c.c) + '</div>' +
+        '<div class="hanja-char-line"><span class="hanja-char">' + esc(c.c) + '</span>' +
+        '<span class="hanja-hun">' + esc(c.hun) + ' ' + esc(c.eum) + '</span></div>' +
+        '<div class="hanja-meta">부수 ' + esc(c.bushu) + '(' + esc(c.bushu_name) + ') · ' + c.strokes + '획' +
+        (st.sub ? ' · ' + esc(st.sub) + ' 자형 기준' : '') + '</div>' +
+        '<button class="btn ghost small hj-play" data-act="stroke" data-i="' + ci + '">▶ 쓰는 순서 따라가기</button>' +
+        '<div class="hj-steps">' + steps.map(function (s) { return '<span class="step">' + esc(s) + '</span>'; }).join('') + '</div>' +
         '<div class="words">' + c.words.map(function (w) {
           return '<span class="word"><b>' + esc(w[0]) + '</b><span>' + esc(w[1]) + '</span></span>';
         }).join('') + '</div>' +
@@ -539,32 +711,27 @@
     }).join('') + '</div>';
 
     html += '<div class="section-head"><h2>한자 확인 퀴즈</h2><span>훈음 · 부수 · 획수 · 어휘 4문항</span></div>';
-    html += '<section class="card">' + quizHtml(quizList('j'), 'j', rec, 0, 4) + scoreRow(rec, 'j', 4) + '</section>';
+    html += '<section class="card">' + quizHtml(quizList('j'), 'j', b.ans, 0, 4) + scoreRow(b.ans, 'j', 4) + '</section>';
     html += doneFlag('hanja');
     return html;
   }
 
-  /* ---------------- render: korean ---------------- */
+  /* ---------------- 국어 ---------------- */
 
   function renderKorean() {
     var d = thisDay();
     var k = d.korean;
-    var rec = cur();
+    var b = ansBox();
     var list = quizList('k');
     var html = '';
-
-    if (!k) {
-      return '<section class="card"><p class="q">오늘 국어 자료를 준비 중이에요.</p></section>';
-    }
+    if (!k) return '<section class="card"><p class="q">오늘 국어 자료를 준비 중이에요.</p></section>';
 
     html += '<section class="card">';
     html += '<span class="eyebrow">문법 · 어휘 포인트</span>';
     html += '<h2 class="topic-title">' + esc(k.grammar.title) + '</h2>';
     html += '<p class="lead">' + esc(k.grammar.point) + '</p>';
     if (k.grammar.examples && k.grammar.examples.length) {
-      html += '<ul class="points">' + k.grammar.examples.map(function (e) {
-        return '<li>' + esc(e) + '</li>';
-      }).join('') + '</ul>';
+      html += '<ul class="points">' + k.grammar.examples.map(function (e) { return '<li>' + esc(e) + '</li>'; }).join('') + '</ul>';
     }
     if (k.grammar.words && k.grammar.words.length) {
       html += '<div class="words">' + k.grammar.words.map(function (w) {
@@ -574,7 +741,7 @@
     html += '</section>';
 
     html += '<div class="section-head"><h2>문법 확인 퀴즈</h2><span>1문항</span></div>';
-    html += '<section class="card">' + quizHtml(list, 'k', rec, 0, 1) + '</section>';
+    html += '<section class="card">' + quizHtml(list, 'k', b.ans, 0, 1) + '</section>';
 
     var r = k.reading;
     html += '<div class="section-head"><h2>' + (r.kind === '문학' ? '오늘의 문학 지문' : '오늘의 비문학 지문') +
@@ -584,83 +751,27 @@
     html += '<h3 class="news-title">' + esc(r.title) + '</h3>';
     html += '<p class="news-meta">' + esc(r.source) + '</p>';
     (r.body || []).forEach(function (p) {
-      html += '<p class="' + (r.verse ? 'verse-line' : 'body-text') + '">' + esc(p) + '</p>';
+      html += '<p class="' + (r.verse ? 'verse-line' : 'body-text') + '">' + esc(p).replace(/\n/g, '<br>') + '</p>';
     });
     html += '</section>';
 
     html += '<div class="section-head"><h2>문해력 독해 퀴즈</h2><span>2문항</span></div>';
-    html += '<section class="card">' + quizHtml(list, 'k', rec, 1, 3) + '</section>';
+    html += '<section class="card">' + quizHtml(list, 'k', b.ans, 1, 3) + '</section>';
     html += doneFlag('korean');
     return html;
   }
 
-  /* ---------------- shared quiz rendering ---------------- */
+  /* ---------------- 공용 퀴즈 ---------------- */
 
-  // 문제마다 정답 위치를 고르게 섞기 (같은 날·같은 문제는 항상 같은 순서)
-  function hashSeed(str) {
-    var h = 2166136261;
-    for (var i = 0; i < str.length; i++) {
-      h ^= str.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return h >>> 0;
-  }
-
-  function rng(seed) {
-    return function () {
-      seed |= 0;
-      seed = seed + 0x6D2B79F5 | 0;
-      var t = Math.imul(seed ^ seed >>> 15, 1 | seed);
-      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
-      return ((t ^ t >>> 14) >>> 0) / 4294967296;
-    };
-  }
-
-  function shuffledQuiz(quiz, seedBase) {
-    return quiz.map(function (q, qi) {
-      var r = rng(hashSeed(seedBase + ':' + qi));
-      var order = q.choices.map(function (c, i) { return i; });
-      for (var i = order.length - 1; i > 0; i--) {
-        var j = Math.floor(r() * (i + 1));
-        var tmp = order[i]; order[i] = order[j]; order[j] = tmp;
-      }
-      return {
-        q: q.q,
-        choices: order.map(function (i) { return q.choices[i]; }),
-        answer: order.indexOf(q.answer),
-        explain: q.explain
-      };
-    });
-  }
-
-  // 국어는 문법 확인 1문항 + 독해 2문항 = 3문항을 k0~k2 키로 함께 채점
-  function koreanQuiz(d) {
-    if (!d.korean) return [];
-    return [d.korean.grammar.quiz].concat(d.korean.reading.questions);
-  }
-
-  function quizList(prefix) {
-    var d = thisDay();
-    var base = 'd' + d.day + ':' + prefix;
-    if (prefix === 'k') return shuffledQuiz(koreanQuiz(d), base);
-    if (prefix === 'eq') return shuffledQuiz(d.english.news.quiz, base);
-    if (prefix === 'j') return shuffledQuiz((d.hanja && d.hanja.quiz) || [], base);
-    if (prefix === 'h') return shuffledQuiz(d.history.quiz, base);
-    if (prefix === 'p') return shuffledQuiz(d.person.quiz, base);
-    if (prefix === 's') return shuffledQuiz(d.science.quiz, base);
-    return null;
-  }
-
-  // from~to 구간만 그린다. 번호는 구간 안에서 1부터, 채점 키는 전체 순번(k0~k2) 그대로.
   function quizHtml(quiz, prefix, rec, from, to) {
-    var letters = ['A', 'B', 'C', 'D', 'E'];
+    var letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     var start = from || 0;
     var end = to === undefined ? quiz.length : Math.min(to, quiz.length);
     var out = '';
     for (var qi = start; qi < end; qi++) {
       var q = quiz[qi];
       var key = prefix + qi;
-      var picked = rec.ans[key];
+      var picked = rec[key];
       var answered = picked !== undefined;
       out += '<div class="quiz-q">';
       out += '<p class="quiz-prompt">' + (qi - start + 1) + '. ' + esc(q.q) + '</p>';
@@ -684,6 +795,33 @@
     return out;
   }
 
+  function subjHtml(q, key, rec) {
+    var a = rec[key];
+    var open = !!modelOpen[key];
+    var out = '<div class="quiz-q essay-q">';
+    out += '<p class="quiz-prompt">' + esc(q.q) + '</p>';
+    if (q.open) out += '<p class="essay-hint">정해진 답은 없어요. 내 생각을 자유롭게 써 보세요.</p>';
+    if (a === undefined) {
+      out += '<form class="essay-form" data-act="subj" data-key="' + key + '">' +
+        '<textarea rows="3" placeholder="내 답을 적어 보세요" aria-label="주관식 답"></textarea>' +
+        '<button class="btn" type="submit">확인</button></form>';
+    } else {
+      out += '<div class="essay-answer"><span class="essay-label">내 답</span>' + esc(a.v) + '</div>';
+      if (q.open) out += '<p class="verdict ok">기록했어요. 모범 답안과 비교해 보세요.</p>';
+      else if (a.ok) out += '<p class="verdict ok">✓ 좋아요, 정답에 가까워요.</p>';
+      else out += '<p class="verdict no">✗ 조금 아쉬워요. 모범 답안을 확인해 보세요.</p>';
+      out += '<div class="row-actions"><button class="mini" data-act="retry" data-key="' + key + '">다시 쓰기</button>' +
+        '<button class="mini' + (open ? ' on' : '') + '" data-act="model" data-key="' + key + '">' +
+        (open ? '모범 답안 닫기' : '모범 답안 보기') + '</button></div>';
+    }
+    if (open) {
+      out += '<div class="model-answer"><b>모범 답안</b><p>' + esc(q.model) + '</p>' +
+        '<p class="model-why">' + esc(q.explain) + '</p></div>';
+    }
+    out += '</div>';
+    return out;
+  }
+
   function scoreRow(rec, prefix, total) {
     var s = scoreOf(rec, prefix, total);
     if (!s.answered) return '<p class="score-row"><span>아직 시작 전</span><b>0 / ' + total + '</b></p>';
@@ -693,52 +831,87 @@
   function doneFlag(key) {
     var p = progressNow();
     if (!p.done[key]) return '';
-    return '<p class="done-flag">이 과목 완료</p>';
+    return '<p class="done-flag">✓ 이 과목 완료 · 기록에 저장됐어요</p>';
   }
 
-  /* ---------------- render: 김주혜 국어 쇼츠 ---------------- */
+  /* ---------------- 국어영상 ---------------- */
+
+  function shortsWatched() {
+    if (!S.shorts || typeof S.shorts !== 'object') S.shorts = { watched: {}, qz: {} };
+    if (!S.shorts.watched || typeof S.shorts.watched !== 'object') S.shorts.watched = {};
+    return S.shorts.watched;
+  }
+  function shortsQz() {
+    if (!S.shorts || typeof S.shorts !== 'object') S.shorts = { watched: {}, qz: {} };
+    if (!S.shorts.qz || typeof S.shorts.qz !== 'object') S.shorts.qz = {};
+    return S.shorts.qz;
+  }
+
+  function shortsNextIndex() {
+    var w = shortsWatched();
+    for (var i = 0; i < SHORTS.length; i++) { if (!w[SHORTS[i].id]) return i; }
+    return -1;
+  }
+  function shortsIndexById(id) {
+    for (var i = 0; i < SHORTS.length; i++) { if (SHORTS[i].id === id) return i; }
+    return -1;
+  }
+  function shortsSeenCount() {
+    var w = shortsWatched(), n = 0;
+    for (var k in w) { if (shortsIndexById(k) >= 0) n++; }
+    return n;
+  }
+  function shortsTodayCount() {
+    var w = shortsWatched(), t = todayKey(), n = 0;
+    for (var k in w) { if (w[k] === t && shortsIndexById(k) >= 0) n++; }
+    return n;
+  }
+  function shortsDateLabel(key) {
+    if (!key || key.length < 10) return '';
+    return (Number(key.slice(5, 7))) + '월 ' + (Number(key.slice(8, 10))) + '일';
+  }
+
+  function currentShortVideo() {
+    if (!SHORTS.length) return { id: '', t: '' };
+    var nextIdx = shortsNextIndex();
+    var idx = shortsPick !== null ? shortsPick : (nextIdx >= 0 ? nextIdx : SHORTS.length - 1);
+    if (idx < 0 || idx >= SHORTS.length) idx = 0;
+    return SHORTS[idx];
+  }
 
   function shortsPlayer(v, playing) {
     if (playing) {
-      var src = 'https://www.youtube.com/embed/' + v.id +
-        '?autoplay=1&playsinline=1&rel=0&modestbranding=1';
-      return '<div class="shorts-frame is-playing">' +
-        '<iframe src="' + src + '" title="' + esc(v.t) + '" allowfullscreen ' +
+      var src = 'https://www.youtube.com/embed/' + v.id + '?autoplay=1&playsinline=1&rel=0&modestbranding=1';
+      return '<div class="shorts-frame is-playing"><iframe src="' + src + '" title="' + esc(v.t) + '" allowfullscreen ' +
         'allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" ' +
         'referrerpolicy="strict-origin-when-cross-origin"></iframe></div>';
     }
     return '<div class="shorts-frame" role="button" tabindex="0" data-act="shortsPlay" data-id="' + v.id +
       '" aria-label="영상 재생하기: ' + esc(v.t) + '">' +
-      '<img src="https://i.ytimg.com/vi/' + v.id + '/oar2.jpg" alt="" loading="lazy" referrerpolicy="no-referrer"' +
-      ' onerror="this.onerror=null;this.src=\'https://i.ytimg.com/vi/' + v.id + '/hqdefault.jpg\'">' +
+      '<img src="https://i.ytimg.com/vi/' + v.id + '/oar2.jpg" alt="" loading="lazy" referrerpolicy="no-referrer" ' +
+      'onerror="this.onerror=null;this.src=\'https://i.ytimg.com/vi/' + v.id + '/hqdefault.jpg\'">' +
       '<span class="shorts-tag" aria-hidden="true">Shorts</span>' +
-      '<span class="shorts-play" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5.3v13.4L19 12z"/></svg></span>' +
-      '</div>';
+      '<span class="shorts-play" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5.3v13.4L19 12z"/></svg></span></div>';
   }
 
   function shortsRowsHtml() {
     var w = shortsWatched();
     var rows = [];
-    for (var i = 0; i < SHORTS.length; i++) {
-      if (w[SHORTS[i].id]) rows.push({ i: i, d: w[SHORTS[i].id] });
-    }
-    rows.sort(function (a, b) {
-      if (a.d === b.d) return b.i - a.i;
-      return a.d < b.d ? 1 : -1;
-    });
+    for (var i = 0; i < SHORTS.length; i++) { if (w[SHORTS[i].id]) rows.push({ i: i, d: w[SHORTS[i].id] }); }
+    rows.sort(function (a, b) { if (a.d === b.d) return b.i - a.i; return a.d < b.d ? 1 : -1; });
     if (!rows.length) return '';
     var limit = shortsListAll ? rows.length : 6;
     var out = rows.slice(0, limit).map(function (r) {
       var v = SHORTS[r.i];
+      var qdone = shortsQuizDone(v.id);
       return '<button class="shorts-row" data-act="shortsPick" data-id="' + v.id + '">' +
         '<span class="r-num">' + (r.i + 1) + '</span>' +
         '<img src="https://i.ytimg.com/vi/' + v.id + '/mqdefault.jpg" alt="" loading="lazy" referrerpolicy="no-referrer">' +
         '<span class="r-body"><span class="r-title">' + esc(v.t) + '</span>' +
-        '<span class="r-date">' + shortsDateLabel(r.d) + ' 봤어요</span></span></button>';
+        '<span class="r-date">' + shortsDateLabel(r.d) + ' 봤어요' + (qdone ? ' · 퀴즈 완료' : '') + '</span></span></button>';
     }).join('');
     if (rows.length > limit) {
-      out += '<button class="btn ghost small" data-act="shortsMore" style="margin-top:10px">' +
-        '지난 영상 ' + (rows.length - limit) + '편 더 보기</button>';
+      out += '<button class="btn ghost small" data-act="shortsMore" style="margin-top:10px">지난 영상 ' + (rows.length - limit) + '편 더 보기</button>';
     } else if (shortsListAll && rows.length > 6) {
       out += '<button class="btn ghost small" data-act="shortsMore" style="margin-top:10px">접기</button>';
     }
@@ -746,9 +919,7 @@
   }
 
   function renderShorts() {
-    if (!SHORTS.length) {
-      return '<section class="card"><p class="q">국어 영상 목록을 불러오지 못했어요. 새로고침해 주세요.</p></section>';
-    }
+    if (!SHORTS.length) return '<section class="card"><p class="q">국어 영상 목록을 불러오지 못했어요. 새로고침해 주세요.</p></section>';
 
     var nextIdx = shortsNextIndex();
     var idx = shortsPick !== null ? shortsPick : (nextIdx >= 0 ? nextIdx : SHORTS.length - 1);
@@ -757,8 +928,10 @@
     var isToday = shortsPick === null && nextIdx >= 0;
     var playing = shortsPlay === v.id;
     var watchedKey = shortsWatched()[v.id] || null;
-    var todayN = shortsTodayCount();
-    var seenN = shortsSeenCount();
+    var qs = SQZ[v.id] || [];
+    var qrec = shortsQz()[v.id] || {};
+    var qdone = 0;
+    for (var qi = 0; qi < qs.length; qi++) { if (qrec[qi] !== undefined) qdone++; }
 
     var html = '';
     html += '<section class="card shorts-card">';
@@ -767,38 +940,187 @@
     html += '<h2 class="shorts-title">' + esc(v.t) + '</h2>';
     html += '<p class="shorts-kicker">' + (isToday ? '오늘 볼 영상' : (watchedKey ? '지난 영상 다시 보기' : '다음에 볼 영상')) + '</p>';
     html += shortsPlayer(v, playing);
-
     html += '<div class="shorts-actions">';
     if (watchedKey) {
-      html += '<button class="btn ghost" data-act="shortsDone" data-id="' + v.id + '" disabled>✓ ' +
-        shortsDateLabel(watchedKey) + '에 봤어요</button>';
+      html += '<button class="btn ghost" data-act="shortsDone" data-id="' + v.id + '" disabled>✓ ' + shortsDateLabel(watchedKey) + '에 봤어요</button>';
     } else {
-      html += '<button class="btn done-btn" data-act="shortsDone" data-id="' + v.id + '">다 봤어요</button>';
+      html += '<button class="btn done-btn" data-id="' + v.id + '" data-act="shortsDone">다 봤어요</button>';
     }
     html += '<a class="link-btn" href="https://www.youtube.com/shorts/' + v.id + '" target="_blank" rel="noopener">유튜브에서 열기</a>';
     html += '</div>';
-
     if (shortsPick !== null && nextIdx >= 0) {
       html += '<div style="margin-top:8px"><button class="mini" data-act="shortsToday">오늘 볼 영상으로 돌아가기</button></div>';
     }
-
-    html += '<div class="shorts-meta"><span>오늘 ' + todayN + '편 봤어요</span><span>지금까지 ' + seenN + ' / ' + SHORTS.length + '편</span></div>';
-    var pct = Math.round(seenN / SHORTS.length * 100);
+    html += '<div class="shorts-meta"><span>오늘 ' + shortsTodayCount() + '편 봤어요</span><span>지금까지 ' + shortsSeenCount() + ' / ' + SHORTS.length + '편</span></div>';
+    var pct = Math.round(shortsSeenCount() / SHORTS.length * 100);
     html += '<div class="bar shorts-bar" role="progressbar" aria-label="국어 영상 진행률" aria-valuemin="0" aria-valuemax="' + SHORTS.length +
-      '" aria-valuenow="' + seenN + '"><i style="width:' + pct + '%;background:linear-gradient(90deg,#0d7a69,#7ee0c9)"></i></div>';
+      '" aria-valuenow="' + shortsSeenCount() + '"><i style="width:' + pct + '%;background:linear-gradient(90deg,#0d7a69,#7ee0c9)"></i></div>';
     html += '</section>';
+
+    if (qs.length) {
+      html += '<div class="section-head"><h2>영상 확인 퀴즈</h2><span>주관식 3문제 · ' + qdone + '/' + qs.length + ' 완료</span></div>';
+      html += '<section class="card">';
+      html += '<p class="lead">영상을 제대로 봤는지 확인하는 문제예요. 내 말로 쓰고 모범 답안과 비교해 보세요.</p>';
+      qs.forEach(function (q, i) {
+        html += subjHtmlS(q, i, v.id, qrec);
+      });
+      html += '</section>';
+    } else {
+      html += '<p class="shorts-note">이 영상은 확인 퀴즈가 아직 없어요. 1~30번째 영상에는 퀴즈가 있어요.</p>';
+    }
 
     var rows = shortsRowsHtml();
     if (rows) {
       html += '<div class="section-head"><h2>지난 영상</h2><span>누르면 다시 볼 수 있어요</span></div>';
       html += '<section class="card shorts-rows">' + rows + '</section>';
     }
-
     html += '<p class="shorts-note">영상은 유튜브에서 재생돼요. 불러오는 데 잠깐 걸릴 수 있어요.</p>';
     return html;
   }
 
-  /* ---------------- render: all ---------------- */
+  function subjHtmlS(q, i, vid, qrec) {
+    var key = vid + '#' + i;
+    var a = qrec[i];
+    var open = !!modelOpen['sq' + key];
+    var out = '<div class="quiz-q essay-q">';
+    out += '<p class="quiz-prompt">' + (i + 1) + '. ' + esc(q.q) + '</p>';
+    if (q.open) out += '<p class="essay-hint">정해진 답은 없어요. 본 대로 자유롭게 써 보세요.</p>';
+    if (a === undefined) {
+      out += '<form class="essay-form" data-act="shortsQuiz" data-idx="' + i + '"><textarea rows="2" placeholder="내 답을 적어 보세요"></textarea>' +
+        '<button class="btn" type="submit">확인</button></form>';
+    } else {
+      out += '<div class="essay-answer"><span class="essay-label">내 답</span>' + esc(a) + '</div>';
+      out += '<div class="row-actions"><button class="mini" data-act="shortsQuizRetry" data-idx="' + i + '">다시 쓰기</button>' +
+        '<button class="mini' + (open ? ' on' : '') + '" data-act="model" data-key="sq' + key + '">' + (open ? '모범 답안 닫기' : '모범 답안 보기') + '</button></div>';
+    }
+    if (open) {
+      out += '<div class="model-answer"><b>모범 답안</b><p>' + esc(q.model) + '</p><p class="model-why">' + esc(q.explain) + '</p></div>';
+    }
+    out += '</div>';
+    return out;
+  }
+
+  /* ---------------- 내 기록 ---------------- */
+
+  function scoreLine(dayNum, b) {
+    var d = dayData(dayNum);
+    var ans = b.ans || {};
+    var parts = [];
+    var m = scoreOf(ans, 'm', 3); if (m.answered) parts.push('수학 ' + m.correct + '/3');
+    var k = scoreOf(ans, 'k', 3); if (k.answered) parts.push('국어 ' + k.correct + '/3');
+    var e = scoreOf(ans, 'eq', 2); if (e.answered) parts.push('영어 ' + e.correct + '/2');
+    var j = scoreOf(ans, 'j', 4); if (j.answered) parts.push('한자 ' + j.correct + '/4');
+    var h = scoreOf(ans, 'h', (d.history.quiz || []).length); if (h.answered) parts.push('한국사 ' + h.correct + '/' + h.total);
+    var p = subjScore(ans, 'p', 3); if (p.answered) parts.push('위인 ' + p.answered + '/3');
+    var s = scoreOf(ans, 's', 3); if (s.answered) parts.push('과학 ' + s.correct + '/3');
+    if (ans.st0 !== undefined) parts.push('과학서술 ✓');
+    return parts.join(' · ');
+  }
+
+  function renderRecords() {
+    var html = '';
+    var todayB = ansBox();
+    var todayDone = doneMap(currentDay(), todayB, todayKey());
+    var todayCount = SUBJECTS.filter(function (s) { return todayDone[s.key]; }).length;
+
+    html += '<section class="card">';
+    html += '<span class="eyebrow">오늘 기록</span>';
+    html += '<h2 class="topic-title">' + thisDay().day + '일차 · ' + esc(thisDay().theme) + '</h2>';
+    html += '<p class="lead">' + todayCount + ' / ' + SUBJECTS.length + ' 과목 완료 · ' + scoreLine(currentDay(), todayB) + '</p>';
+    html += '<div class="rec-chips">' + SUBJECTS.map(function (s) {
+      var sc = subjectScoreText(s.key, todayB);
+      return '<span class="rec-chip' + (todayDone[s.key] ? ' done' : '') + '">' + (todayDone[s.key] ? '✓ ' : '○ ') + esc(s.label) +
+        (sc ? ' <b>' + esc(sc) + '</b>' : '') + '</span>';
+    }).join('') + '</div>';
+    html += '</section>';
+
+    // 30일 지도
+    var best = {};
+    Object.keys(S.records).forEach(function (date) {
+      var r = S.records[date];
+      var bd = r.byDay || {};
+      Object.keys(bd).forEach(function (dn) {
+        var n = Number(dn);
+        var dm = doneMap(n, bd[dn], date);
+        var c = SUBJECTS.filter(function (s) { return dm[s.key]; }).length;
+        if (!best[n] || c > best[n].count) best[n] = { count: c, date: date };
+      });
+    });
+    html += '<div class="section-head"><h2>30일 지도</h2><span>✓는 8과목 완료 · 누르면 그 일차로</span></div>';
+    html += '<section class="card"><div class="daygrid">';
+    for (var n = 1; n <= CYCLE; n++) {
+      var info = best[n];
+      var cls = 'daycell';
+      if (info && info.count >= SUBJECTS.length) cls += ' full';
+      else if (info && info.count > 0) cls += ' part';
+      if (n === currentDay()) cls += ' now';
+      html += '<button class="' + cls + '" data-act="goto" data-day="' + n + '">' +
+        '<span class="dc-n">' + n + '</span>' +
+        '<span class="dc-m">' + (info && info.count >= SUBJECTS.length ? '✓' : (info && info.count ? info.count + '/8' : '·')) + '</span></button>';
+    }
+    html += '</div></section>';
+
+    // 날짜별 기록
+    var dates = Object.keys(S.records).sort().reverse();
+    var rows = '';
+    dates.forEach(function (date) {
+      var r = S.records[date];
+      var bd = r.byDay || {};
+      Object.keys(bd).sort(function (a, b) { return Number(a) - Number(b); }).forEach(function (dn) {
+        var b = bd[dn];
+        var line = scoreLine(Number(dn), b);
+        if (!line) return;
+        var dm = doneMap(Number(dn), b, date);
+        var c = SUBJECTS.filter(function (s) { return dm[s.key]; }).length;
+        rows += '<div class="rec-row"><span class="rec-date">' + date.slice(5) + '</span>' +
+          '<span class="rec-day">' + dn + '일차</span>' +
+          '<span class="rec-done' + (c >= SUBJECTS.length ? ' full' : '') + '">' + (c >= SUBJECTS.length ? '✓ 8/8' : c + '/8') + '</span>' +
+          '<span class="rec-line">' + esc(line) + '</span></div>';
+      });
+      if (r.prev && r.prev.ans && Object.keys(r.prev.ans).length) {
+        var pn = Object.keys(r.prev.ans).length;
+        rows += '<div class="rec-row prev"><span class="rec-date">' + date.slice(5) + '</span>' +
+          '<span class="rec-day">' + (r.prev.day || 1) + '일차</span>' +
+          '<span class="rec-done">이전</span>' +
+          '<span class="rec-line">개편 전 기록 · 답 ' + pn + '개 보관 중</span></div>';
+      }
+    });
+    if (!rows) rows = '<p class="rec-empty">아직 기록이 없어요. 오늘 첫 문제를 풀면 여기에 쌓여요.</p>';
+    html += '<div class="section-head"><h2>날짜별 기록</h2><span>지워지지 않고 계속 쌓여요</span></div>';
+    html += '<section class="card rec-list">' + rows + '</section>';
+
+    // 총계
+    var answered = 0, correct = 0, days = 0;
+    Object.keys(S.records).forEach(function (date) {
+      var r = S.records[date];
+      var any = false;
+      var bd = r.byDay || {};
+      Object.keys(bd).forEach(function (dn) {
+        var a = bd[dn].ans || {};
+        Object.keys(a).forEach(function (key) {
+          answered++;
+          var v = a[key];
+          if (v && typeof v === 'object') { if (v.ok) correct++; }
+          else {
+            var q = findQuizFor(Number(dn), key);
+            if (q && v === q.answer) correct++;
+          }
+        });
+        if (Object.keys(a).length) any = true;
+      });
+      if (r.prev && r.prev.ans) { answered += Object.keys(r.prev.ans).length; any = true; }
+      if (any) days++;
+    });
+    html += '<section class="card rec-total">' +
+      '<div><span>학습한 날</span><b>' + days + '일</b></div>' +
+      '<div><span>푼 문제</span><b>' + answered + '개</b></div>' +
+      '<div><span>맞힌 문제</span><b>' + correct + '개</b></div>' +
+      '<div><span>연속 학습</span><b>' + streak() + '일</b></div>' +
+      '</section>';
+    return html;
+  }
+
+  /* ---------------- render ---------------- */
 
   function render() {
     renderHeader();
@@ -811,11 +1133,33 @@
     else if (activeTab === 'hanja') html = renderHanja();
     else if (activeTab === 'history') html = renderHistory();
     else if (activeTab === 'person') html = renderPerson();
-    else html = renderScience();
+    else if (activeTab === 'science') html = renderScience();
+    else html = renderRecords();
     document.getElementById('view').innerHTML = html;
   }
 
-  /* ---------------- speech ---------------- */
+  /* ---------------- 획순 애니메이션 ---------------- */
+
+  function playStrokes(btn) {
+    var card = btn.closest('.hanja-card');
+    if (!card) return;
+    var paths = card.querySelectorAll('path.st');
+    if (!paths.length) return;
+    paths.forEach(function (p, i) {
+      var len = 300;
+      try { len = p.getTotalLength() || 300; } catch (e) { }
+      p.style.transition = 'none';
+      p.style.strokeDasharray = len + 'px';
+      p.style.strokeDashoffset = len + 'px';
+      p.classList.remove('on');
+      void p.getBoundingClientRect();
+      p.style.transition = 'stroke-dashoffset 0.45s ease ' + (i * 0.5) + 's';
+      p.style.strokeDashoffset = '0';
+    });
+    toast('번호 순서대로 한 획씩 그려요.');
+  }
+
+  /* ---------------- 음성 ---------------- */
 
   var voices = [];
   function loadVoices() {
@@ -828,16 +1172,11 @@
   }
 
   function speak(text) {
-    if (!('speechSynthesis' in window)) {
-      toast('이 브라우저에서는 발음 듣기를 쓸 수 없어요.');
-      return;
-    }
+    if (!('speechSynthesis' in window)) { toast('이 브라우저에서는 발음 듣기를 쓸 수 없어요.'); return; }
     try {
       window.speechSynthesis.cancel();
       var u = new SpeechSynthesisUtterance(text);
-      u.lang = 'en-US';
-      u.rate = 0.9;
-      u.pitch = 1;
+      u.lang = 'en-US'; u.rate = 0.9; u.pitch = 1;
       if (!voices.length) loadVoices();
       var pick = null;
       for (var i = 0; i < voices.length; i++) {
@@ -845,62 +1184,52 @@
         if (/^en[-_]/.test(v.lang) && /google|samsung|natural|enhanced/i.test(v.name)) { pick = v; break; }
       }
       if (!pick) {
-        for (var j = 0; j < voices.length; j++) {
-          if (/^en[-_]/i.test(voices[j].lang)) { pick = voices[j]; break; }
-        }
+        for (var j = 0; j < voices.length; j++) { if (/^en[-_]/i.test(voices[j].lang)) { pick = voices[j]; break; } }
       }
       if (pick) u.voice = pick;
       window.speechSynthesis.speak(u);
-    } catch (e) {
-      toast('발음을 재생하지 못했어요.');
-    }
+    } catch (e) { toast('발음을 재생하지 못했어요.'); }
   }
 
-  /* ---------------- notifications ---------------- */
+  /* ---------------- 알림 ---------------- */
 
   function summaryLines() {
     var d = thisDay();
-    var rec = cur();
-    var dn = doneOf(rec);
-    var doneList = SUBJECTS.filter(function (s) { return dn[s.key]; }).map(function (s) { return s.label; });
+    var p = progressNow();
+    var doneList = SUBJECTS.filter(function (s) { return p.done[s.key]; }).map(function (s) { return s.label; });
     var lines = [];
     lines.push(todayKey() + ' · ' + d.day + '일차 공부 기록');
     lines.push('완료 과목(' + doneList.length + '/' + SUBJECTS.length + '): ' + (doneList.length ? doneList.join(', ') : '아직 없음'));
-    var ks = scoreOf(rec, 'k', 3);
-    if (ks.answered) lines.push('국어 문법·독해: ' + ks.correct + '/' + 3 + ' 정답');
-    var sn = shortsTodayCount();
-    if (sn) lines.push('국어 영상(김주혜): 오늘 ' + sn + '편 시청');
-    var hs = scoreOf(rec, 'h', 10);
-    if (hs.answered) lines.push('한국사 퀴즈: ' + hs.correct + '/' + 10 + ' 정답');
-    var ms = scoreOf(rec, 'm', 3);
-    if (ms.answered) lines.push('수학 3문제 중 ' + ms.correct + '문제 정답');
+    var ks = scoreOf(ansBox().ans, 'k', 3);
+    if (ks.answered) lines.push('국어: ' + ks.correct + '/3 정답');
+    var ms = scoreOf(ansBox().ans, 'm', 3);
+    if (ms.answered) lines.push('수학: ' + ms.correct + '/3 정답');
+    var hs = scoreOf(ansBox().ans, 'h', (d.history.quiz || []).length);
+    if (hs.answered) lines.push('한국사: ' + hs.correct + '/' + hs.total + ' 정답');
+    if (shortsTodayCount()) lines.push('국어 영상: 오늘 ' + shortsTodayCount() + '편');
     lines.push('오늘 주제: ' + d.theme);
     return lines;
   }
 
   function notifyMom(auto) {
-    var rec = cur();
+    var rec = todayRec();
     var body = summaryLines().join('\n');
     var btn = document.getElementById('notifyBtn');
-    btn.disabled = true;
+    if (btn) btn.disabled = true;
     return fetch(MOM_TOPIC, {
       method: 'POST',
-      headers: {
-        'Title': 'Study Complete',
-        'Tags': 'white_check_mark',
-        'Priority': 'default'
-      },
+      headers: { 'Title': 'Study Complete', 'Tags': 'white_check_mark', 'Priority': 'default' },
       body: body
     }).then(function (res) {
-      btn.disabled = false;
+      if (btn) btn.disabled = false;
       if (!res.ok) throw new Error('HTTP ' + res.status);
       rec.notified = true;
       saveState();
       renderHeader();
-      toast(auto ? SUBJECTS.length + '과목 완료! 엄마에게 알림을 보냈어요.' : '엄마에게 알림을 보냈어요.');
+      toast(auto ? '8과목 완료! 엄마에게 알림을 보냈어요.' : '엄마에게 알림을 보냈어요.');
       return true;
-    }).catch(function (err) {
-      btn.disabled = false;
+    }).catch(function () {
+      if (btn) btn.disabled = false;
       toast('알림을 보내지 못했어요. 인터넷 연결을 확인해 주세요.');
       return false;
     });
@@ -917,6 +1246,18 @@
       activeTab = t.getAttribute('data-tab');
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    if (act === 'goto') {
+      var gd = Number(t.getAttribute('data-day'));
+      if (gd) { switchDayTo(gd); activeTab = 'math'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+      return;
+    }
+
+    if (act === 'histPlay') {
+      histPlay = t.getAttribute('data-id');
+      render();
       return;
     }
 
@@ -938,11 +1279,8 @@
         shortsPick = null;
         render();
         var nx = shortsNextIndex();
-        if (nx >= 0) {
-          toast('한 편 봤어요! 다음은 「' + SHORTS[nx].t + '」');
-        } else {
-          toast('준비한 ' + SHORTS.length + '편을 모두 봤어요!');
-        }
+        if (nx >= 0) toast('한 편 봤어요! 다음은 「' + SHORTS[nx].t + '」');
+        else toast('준비한 ' + SHORTS.length + '편을 모두 봤어요!');
       }
       return;
     }
@@ -951,46 +1289,51 @@
       var sk = t.getAttribute('data-id');
       var skIdx = shortsIndexById(sk);
       if (skIdx < 0) return;
-      shortsPick = skIdx;
-      shortsPlay = sk;
+      shortsPick = skIdx; shortsPlay = sk;
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
     if (act === 'shortsToday') {
-      shortsPick = null;
-      shortsPlay = null;
-      render();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      shortsPick = null; shortsPlay = null;
+      render(); window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
-    if (act === 'shortsMore') {
-      shortsListAll = !shortsListAll;
-      render();
-      return;
-    }
+    if (act === 'shortsMore') { shortsListAll = !shortsListAll; render(); return; }
 
-    if (act === 'hint') {
+    if (act === 'hintNext') {
       var hk = t.getAttribute('data-key');
-      hintOpen[hk] = !hintOpen[hk];
+      hintOpen[hk] = Math.min(3, (hintOpen[hk] || 0) + 1);
+      render();
+      return;
+    }
+    if (act === 'hintClose') {
+      hintOpen[t.getAttribute('data-key')] = 0;
       render();
       return;
     }
 
     if (act === 'retry') {
       var rk = t.getAttribute('data-key');
-      delete cur().ans[rk];
+      delete ansBox().ans[rk];
       saveState();
+      render();
+      return;
+    }
+
+    if (act === 'model') {
+      var mk = t.getAttribute('data-key');
+      modelOpen[mk] = !modelOpen[mk];
       render();
       return;
     }
 
     if (act === 'reveal') {
       var k = t.getAttribute('data-k');
-      var rec = cur();
-      rec.seen[k] = !rec.seen[k];
+      var b = ansBox();
+      b.seen[k] = !b.seen[k];
       saveState();
       render();
       checkAutoNotify();
@@ -1002,7 +1345,6 @@
       if (it) speak(it.en);
       return;
     }
-
     if (act === 'speakText') {
       var idx = Number(String(t.getAttribute('data-k')).replace('news', ''));
       var s = thisDay().english.news.body[idx];
@@ -1012,83 +1354,129 @@
 
     if (act === 'choice') {
       var key = t.getAttribute('data-k');
-      var rec2 = cur();
-      if (rec2.ans[key] !== undefined) return;
+      var rec2 = ansBox().ans;
+      if (rec2[key] !== undefined) return;
       var idx2 = Number(t.getAttribute('data-idx'));
-      var quiz = findQuiz(key);
+      var quiz = findQuizFor(currentDay(), key);
       if (!quiz) return;
-      rec2.ans[key] = idx2;
+      rec2[key] = idx2;
       saveState();
       render();
       checkAutoNotify();
       if (idx2 === quiz.answer) toast('정답!');
       return;
     }
+
+    if (act === 'stroke') {
+      playStrokes(t);
+      return;
+    }
+
+    if (act === 'shortsQuizRetry') {
+      var qi = Number(t.getAttribute('data-idx'));
+      var v = currentShortVideo();
+      var box = shortsQz()[v.id] || {};
+      delete box[qi];
+      shortsQz()[v.id] = box;
+      saveState();
+      render();
+      return;
+    }
   });
 
   document.addEventListener('submit', function (ev) {
     var form = ev.target;
-    if (!form || form.getAttribute('data-act') !== 'math') return;
-    ev.preventDefault();
-    var key = form.getAttribute('data-key');
-    var input = form.querySelector('input');
-    var val = input ? input.value : '';
-    if (!val.trim()) { toast('답을 적어 보세요.'); return; }
-    var i = Number(key.replace('m', ''));
-    var problem = thisDay().math.problems[i];
-    var ok = matches(val, problem.answer);
-    var rec = cur();
-    rec.ans[key] = { v: val.trim(), ok: ok };
-    saveState();
-    render();
-    checkAutoNotify();
-    if (ok) toast('정답!');
-    return;
+    if (!form || !form.getAttribute) return;
+    var act = form.getAttribute('data-act');
+
+    if (act === 'math') {
+      ev.preventDefault();
+      var key = form.getAttribute('data-key');
+      var input = form.querySelector('input');
+      var val = input ? input.value : '';
+      if (!val.trim()) { toast('답을 적어 보세요.'); return; }
+      var i = Number(key.replace('m', ''));
+      var problem = thisDay().math.problems[i];
+      var ok = matches(val, problem.answer);
+      ansBox().ans[key] = { v: val.trim(), ok: ok };
+      saveState();
+      render();
+      checkAutoNotify();
+      if (ok) toast('정답!');
+      return;
+    }
+
+    if (act === 'subj') {
+      ev.preventDefault();
+      var sKey = form.getAttribute('data-key');
+      var ta = form.querySelector('textarea');
+      var text = ta ? ta.value : '';
+      if (!text.trim()) { toast('내 답을 적어 보세요.'); return; }
+      var q = findSubj(sKey);
+      if (!q) return;
+      var isOpen = !!q.open;
+      ansBox().ans[sKey] = { v: text.trim(), ok: isOpen ? true : subjOk(text, q.answers) };
+      saveState();
+      render();
+      checkAutoNotify();
+      return;
+    }
+
+    if (act === 'shortsQuiz') {
+      ev.preventDefault();
+      var si = Number(form.getAttribute('data-idx'));
+      var stx = form.querySelector('textarea');
+      var sval = stx ? stx.value : '';
+      if (!sval.trim()) { toast('내 답을 적어 보세요.'); return; }
+      var vv = currentShortVideo();
+      var bq = shortsQz();
+      bq[vv.id] = bq[vv.id] || {};
+      bq[vv.id][si] = sval.trim();
+      saveState();
+      render();
+      checkAutoNotify();
+      return;
+    }
   });
 
-  function findQuiz(key) {
-    var prefix = key.replace(/\d+$/, '');
-    var idx = Number(key.replace(/\D+/g, ''));
-    var list = quizList(prefix);
-    if (!list || !list[idx]) return null;
-    return list[idx];
+  function findSubj(key) {
+    var d = thisDay();
+    if (/^p\d$/.test(key)) return d.person.questions[Number(key.slice(1))];
+    if (key === 'st0') return d.science.think;
+    return null;
   }
 
   var autoTimer = null;
   function checkAutoNotify() {
-    var rec = cur();
-    if (rec.notified) return;
     var p = progressNow();
-    if (p.count !== SUBJECTS.length) return;
+    if (todayRec().notified) return;
+    if (p.count !== p.total) return;
     clearTimeout(autoTimer);
     autoTimer = setTimeout(function () {
-      if (!cur().notified) notifyMom(true);
+      if (!todayRec().notified) notifyMom(true);
     }, 700);
   }
 
-  /* day switching */
-  function shiftDay(delta) {
-    var rec = cur();
-    var next = Math.min(CYCLE, Math.max(1, (rec.day || 1) + delta));
+  /* ---------------- 일차 이동 ---------------- */
+
+  function switchDayTo(n) {
+    var rec = todayRec();
+    var next = Math.min(CYCLE, Math.max(1, n));
     if (next === rec.day) return;
-    if (Object.keys(rec.ans).length > 0 || Object.keys(rec.seen).length > 0) {
-      var ok = window.confirm('오늘 풀던 답이 사라지고 ' + next + '일차로 바뀝니다. 바꿀까요?');
-      if (!ok) return;
-      rec.ans = {};
-      rec.seen = {};
-      rec.notified = false;
-    }
     rec.day = next;
     S.day = next;
     saveState();
     hintOpen = {};
+    histPlay = null;
+    shortsPlay = null;
+    shortsPick = null;
     render();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
+
+  function shiftDay(delta) { switchDayTo((todayRec().day || 1) + delta); }
 
   document.getElementById('prevDay').addEventListener('click', function () { shiftDay(-1); });
   document.getElementById('nextDay').addEventListener('click', function () { shiftDay(1); });
-
   document.getElementById('notifyBtn').addEventListener('click', function () { notifyMom(false); });
 
   /* theme */
@@ -1099,7 +1487,6 @@
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', mode === 'dark' ? '#0b1220' : '#0e2140');
   }
-
   document.getElementById('themeBtn').addEventListener('click', function () {
     applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
   });
@@ -1111,11 +1498,10 @@
       document.getElementById('view').innerHTML = '<section class="card"><p class="q">학습 데이터를 불러오지 못했어요. 새로고침해 주세요.</p></section>';
       return;
     }
-    if (!S.day) { S.day = cur().day; saveState(); }
+    if (!S.day) { S.day = todayRec().day; saveState(); }
     var savedTheme = S.theme || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     applyTheme(savedTheme);
     render();
-
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
       navigator.serviceWorker.register('./sw.js').catch(function () { /* 오프라인 캐시는 없어도 동작 */ });
     }

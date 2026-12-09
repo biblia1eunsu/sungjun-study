@@ -1,5 +1,5 @@
 /* 성준이 공부방 - 오프라인 대비 서비스 워커 */
-var CACHE = 'sungjun-study-v12';
+var CACHE = 'sungjun-study-v13';
 var ASSETS = [
   './',
   './index.html',
@@ -16,7 +16,9 @@ var ASSETS = [
   './data/day16.js', './data/day17.js', './data/day18.js', './data/day19.js', './data/day20.js',
   './data/day21.js', './data/day22.js', './data/day23.js', './data/day24.js', './data/day25.js',
   './data/day26.js', './data/day27.js', './data/day28.js', './data/day29.js', './data/day30.js',
-  './data/shorts.js'
+  './data/shorts.js',
+  './data/shorts-quiz.js',
+  './data/hanja-strokes.js'
 ];
 
 var INDEX = './index.html';
@@ -24,7 +26,10 @@ var INDEX = './index.html';
 self.addEventListener('install', function (e) {
   e.waitUntil(
     caches.open(CACHE).then(function (c) {
-      return c.addAll(ASSETS).catch(function () { /* 일부 실패해도 설치 진행 */ });
+      // 하나씩 담아 일부가 실패해도 나머지는 저장되게 한다.
+      return Promise.all(ASSETS.map(function (u) {
+        return c.add(u).catch(function () { return null; });
+      }));
     }).then(function () { return self.skipWaiting(); })
   );
 });
