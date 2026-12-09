@@ -431,6 +431,10 @@
         '" aria-selected="' + (on ? 'true' : 'false') + '">' +
         '<span class="dot" aria-hidden="true"></span>' + esc(s.label) + '</button>';
     }).join('');
+    var on = nav.querySelector('.tab[aria-selected="true"]');
+    if (on && on.scrollIntoView) {
+      try { on.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' }); } catch (e) { }
+    }
   }
 
   /* ---------------- 수학 ---------------- */

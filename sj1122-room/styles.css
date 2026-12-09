@@ -480,6 +480,7 @@ html[data-theme="dark"] .btn.done-btn { color: #05221d; }
 /* 상단 과목 배지 */
 .badge-row {
   display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 10px;
+  max-width: 720px; margin: 0 auto;
   scrollbar-width: none; -webkit-overflow-scrolling: touch;
 }
 .badge-row::-webkit-scrollbar { display: none; }
