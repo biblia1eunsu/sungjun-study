@@ -1,10 +1,10 @@
 /* 성준이 공부방 - 오프라인 대비 서비스 워커 */
-var CACHE = 'sungjun-study-v15';
+var CACHE = 'sungjun-study-v16';
 var ASSETS = [
   './',
   './index.html',
-  './styles.css',
-  './app.js',
+  './styles.css?v=16',
+  './app.js?v=16',
   './manifest.json',
   './icon-192.png',
   './icon-512.png',
