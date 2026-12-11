@@ -2093,6 +2093,10 @@ function flushStudySync() {
     .then(() => { studySyncing = false; });
 }
 function syncStudyNow() {
+  // 아직 아무것도 하지 않은 날은 올리지 않는다 (앱만 열어 둔 날로 기록이 생기지 않게)
+  const pid0 = state.activeId, day0 = todayKey();
+  const any = Object.keys((state.progress[pid0] || {})[day0] || {}).length > 0;
+  if (minutesOf(pid0, day0) < 1 && !any) return;
   const payload = syncPayload();
   const q = readSyncQueue().filter(x => x.date !== payload.date);
   q.push(payload);

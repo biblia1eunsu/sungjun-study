@@ -432,6 +432,8 @@
       .then(function () { syncing = false; });
   }
   function syncNow() {
+    // 아직 아무것도 하지 않은 날은 올리지 않는다 (앱만 열어 둔 날로 기록이 생기지 않게)
+    if (minutesToday() < 1 && !hasAnswers(todayRec())) return;
     var q = readQueue();
     var payload = syncPayload();
     // 같은 날짜 기록은 하나만 남긴다 (최신 값으로 교체)
