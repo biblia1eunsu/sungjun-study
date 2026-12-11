@@ -1310,6 +1310,7 @@
     html += '<p class="points-line">기본 ' + pts.base.toLocaleString('ko-KR') + '원 <span>(과목 ' + pts.doneCount + '/' + SUBJECTS.length + ')</span> · 복습 ' + pts.review.toLocaleString('ko-KR') + '원 <span>(다시 맞힌 문제 ' + pts.reviewCount + '개)</span></p>';
     html += '<div class="points-bar"><i style="width:' + Math.round(pts.total / DAY_MAX * 100) + '%"></i></div>';
     html += '<p class="points-note">하루 ' + DAY_MAX.toLocaleString('ko-KR') + '원까지 — 기본 ' + BASE_MAX.toLocaleString('ko-KR') + '원 + 복습 ' + (REVIEW_PER_Q * REVIEW_CAP).toLocaleString('ko-KR') + '원</p>';
+    html += '<p class="points-note">엄마가 A4 노트 글씨를 봐 주면 그 보너스가 이달 용돈에 더해져요.</p>';
     html += '<div class="points-facts">';
     html += '<div><span>오늘 공부 시간</span><b>' + minutesToday() + '분</b>' + (span ? '<em>' + esc(span) + '</em>' : '') + '</div>';
     html += '<div><span>이달 누적</span><b>' + month.points.toLocaleString('ko-KR') + '원</b><em>' + month.days + '일 · ' + Math.floor(month.minutes / 60) + '시간 ' + (month.minutes % 60) + '분</em></div>';
