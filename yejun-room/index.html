@@ -631,6 +631,37 @@
   .pt-line b{font-weight:900;color:#3B3451}
   .pt-line i{font-style:normal;font-size:11.5px;font-weight:800;color:#B9932E;min-width:52px;text-align:right}
   .pt-line.now span{color:#B3235C}
+
+  /* 예준 · 성준 비교 */
+  .cmp-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .cmp-card{background:#fff;border:1.5px solid #EFEAF6;border-radius:20px;padding:13px 12px;box-shadow:var(--shadow-sm)}
+  .cmp-card.on{border-color:#FFD9A8;background:linear-gradient(165deg,#FFFBF2,#fff 65%)}
+  .cmp-card.full{border-color:#B9E7D2;background:linear-gradient(165deg,#F2FBF6,#fff 65%)}
+  .cmp-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px}
+  .cmp-name{font-size:13.5px;font-weight:900;color:#3B3451}
+  .cmp-state{font-size:10px;font-weight:800;color:#9A8A6A}
+  .cmp-card.full .cmp-state{color:#0F7A5A}
+  .cmp-big{font-size:22px;font-weight:900;color:#5A3E00;letter-spacing:-.02em;margin-top:6px}
+  .cmp-sub{font-size:11px;font-weight:700;color:#9A8A6A;margin-top:1px}
+  .cmp-two{display:grid;gap:4px;margin-top:9px}
+  .cmp-two>div{display:flex;align-items:baseline;justify-content:space-between;gap:6px}
+  .cmp-two span{font-size:10.5px;font-weight:700;color:#8E86A0}
+  .cmp-two b{font-size:12.5px;font-weight:900;color:#3B3451}
+  .cmp-foot{margin-top:9px;padding-top:7px;border-top:1px dashed #EFEAF6;font-size:11px;font-weight:800;color:#B9932E}
+  .cmp-note{margin-top:4px;font-size:10px;font-weight:700;color:#A79C8C}
+  .cmp-msg{margin:8px 2px 0;font-size:11px;line-height:1.55;color:#A79C8C;font-weight:600}
+  .cmp-week{background:#fff;border:1px solid #EFEAF6;border-radius:20px;padding:4px 12px;box-shadow:var(--shadow-sm)}
+  .cmp-week-head{display:grid;grid-template-columns:64px 1fr 1fr;gap:6px;padding:8px 0 6px;border-bottom:1px solid #F4F0FA}
+  .cmp-week-head span{font-size:10.5px;font-weight:900;color:#8E86A0}
+  .cmp-week-row{display:grid;grid-template-columns:64px 1fr 1fr;gap:6px;padding:8px 0;border-top:1px solid #F7F4FB;font-size:11.5px}
+  .cmp-week-row:first-of-type{border-top:0}
+  .cw-d{font-weight:800;color:#6B6379}
+  .cw-c{font-weight:800;color:#3B3451;text-align:right}
+  .cmp-week-row.now .cw-d{color:#B3235C}
+  @media (max-width:360px){
+    .cmp-big{font-size:19px}
+    .cmp-week-row,.cmp-week-head{grid-template-columns:56px 1fr 1fr;font-size:10.5px}
+  }
 </style>
 </head>
 <body>
@@ -2364,8 +2395,8 @@ function renderHome() {
 
     '<div class="sec-head"><h3>오늘의 기록</h3>' +
       '<button class="more" data-action="go" data-view="board">도장판 →</button></div>' +
-    boardMiniHTML() +
-    recentHTML();
+    compareTodayHTML() +
+    compareWeekHTML();
 
   renderTopbar();
 }
@@ -2385,17 +2416,134 @@ function pointsCardHTML() {
     '</div>';
 }
 
-/* 요즘 7일 기록 */
-function recentHTML() {
-  const pid = state.activeId, tk = todayKey();
+/* ── 예준 · 성준 형제 비교 ────────────────────────────────
+   예준 기록은 이 폰(state)에서, 성준 기록은 은수AI비서(/api/study-log)에서 가져와 나란히 보여 줍니다. */
+const FAMILY_CACHE = 'yejunStudyApp.family.v1';
+let familyLogs = null, familyState = 'idle', familyAt = 0, familyLoading = false;
+
+function readFamilyCache() {
+  try {
+    const v = JSON.parse(localStorage.getItem(FAMILY_CACHE) || 'null');
+    if (v && Array.isArray(v.logs)) { familyLogs = v.logs; familyAt = v.at || 0; familyState = 'ok'; }
+  } catch (e) {}
+}
+function loadFamily(force) {
+  if (familyLoading) return;
+  if (!force && Date.now() - familyAt < 60000) return;
+  familyLoading = true;
+  const to = todayKey();
+  const from = todayKey(new Date(refNow().getTime() - 30 * 86400000));
+  fetch(SYNC_URL + '?from=' + from + '&to=' + to, { cache: 'no-store' })
+    .then(res => res.json())
+    .then(data => {
+      if (data && data.ok && Array.isArray(data.logs)) {
+        familyLogs = data.logs; familyState = 'ok'; familyAt = Date.now();
+        try { localStorage.setItem(FAMILY_CACHE, JSON.stringify({ logs: data.logs, at: familyAt })); } catch (e) {}
+      } else if (data && data.code === 'table_missing') {
+        familyState = 'missing';
+      } else if (familyState !== 'ok') {
+        familyState = 'error';
+      }
+    })
+    .catch(() => { if (familyState !== 'ok') familyState = 'error'; })
+    .then(() => { familyLoading = false; if (view === 'home') renderHome(); });
+}
+function apiRow(kid, day) { return (familyLogs || []).find(r => r.kid === kid && r.date === day) || null; }
+function hhmm(iso) {
+  if (!iso) return '';
+  try {
+    return new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso));
+  } catch (e) { return ''; }
+}
+function fmtMin(min) {
+  if (!min) return '0분';
+  const h = Math.floor(min / 60), m = min % 60;
+  if (!h) return m + '분';
+  return m ? h + '시간 ' + m + '분' : h + '시간';
+}
+/* 그 아이의 오늘 — 예준은 이 폰 기록, 성준은 서버 기록 */
+function kidToday(kid) {
+  const day = todayKey(), row = apiRow(kid, day);
+  const mine = kid === 'yejun';
+  const p = mine ? pointsOf(state.activeId, day) : null;
+  const tb = mine ? timeBox(state.activeId, day) : null;
+  const minutes = Math.max(row ? (row.minutes || 0) : 0, mine ? minutesOf(state.activeId, day) : 0);
+  const points = Math.max(row ? (row.points || 0) : 0, p ? p.total : 0);
+  const done = Math.max(row ? (row.done_count || 0) : 0, mine ? doneSubjectCount(state.activeId) : 0);
+  const total = SUBJECTS.length;
+  const start = row && row.start_at ? hhmm(row.start_at) : (tb && tb.first ? hhmm(new Date(tb.first).toISOString()) : '');
+  const end = row && row.end_at ? hhmm(row.end_at) : (tb && tb.last ? hhmm(new Date(tb.last).toISOString()) : '');
+  const note = !!(row && row.note_check);
+  let dayNo = row && row.detail && row.detail.day ? row.detail.day : 0;
+  return { minutes, points, done, total, start, end, note, dayNo, has: minutes > 0 || done > 0 || points > 0 };
+}
+/* 그 아이의 이달 — 서버 기록 + 이 폰에서 아직 안 올라간 기록 */
+function kidMonth(kid) {
+  const mk = todayKey().slice(0, 7);
+  let points = 0, note = 0, minutes = 0, days = 0;
+  (familyLogs || []).forEach(r => {
+    if (r.kid !== kid || String(r.date).slice(0, 7) !== mk) return;
+    points += r.points || 0;
+    note += r.note_check ? (r.note_points || 500) : 0;
+    minutes += r.minutes || 0;
+    if ((r.points || 0) > 0 || (r.minutes || 0) > 0) days++;
+  });
+  if (kid === 'yejun') {
+    const m = monthTotals(state.activeId);
+    points = Math.max(points, m.points);
+    minutes = Math.max(minutes, m.minutes);
+    days = Math.max(days, m.days);
+  }
+  return { points, note, minutes, days, total: points + note };
+}
+function kidCardHTML(kid) {
+  const t = kidToday(kid), m = kidMonth(kid);
+  const isY = kid === 'yejun';
+  const name = isY ? '예준' : '성준';
+  const face = isY ? '🐯' : '📕';
+  const allDone = t.total > 0 && t.done >= t.total;
+  const stateText = t.has ? (allDone ? '오늘 완료' : '공부 중') : '아직 시작 전';
+  return '<div class="cmp-card' + (t.has ? ' on' : '') + (allDone ? ' full' : '') + '">' +
+    '<div class="cmp-head"><span class="cmp-name">' + face + ' ' + name + '</span>' +
+      '<span class="cmp-state">' + stateText + (t.dayNo && !isY ? ' · ' + t.dayNo + '일차' : '') + '</span></div>' +
+    '<div class="cmp-big">' + (t.has ? fmtMin(t.minutes) : '—') + '</div>' +
+    '<div class="cmp-sub">' + (t.start ? t.start + (t.end ? '–' + t.end : '') : (t.has ? '오늘 기록' : '오늘 기록 없음')) + '</div>' +
+    '<div class="cmp-two">' +
+      '<div><span>과목</span><b>' + t.done + '/' + t.total + '</b></div>' +
+      '<div><span>오늘 포인트</span><b>' + t.points.toLocaleString('ko-KR') + '원</b></div>' +
+    '</div>' +
+    '<div class="cmp-foot">이달 ' + m.total.toLocaleString('ko-KR') + '원' +
+      (m.note ? ' · 글씨 ' + m.note.toLocaleString('ko-KR') + '원' : '') + '</div>' +
+    '<div class="cmp-note">' + (t.note ? '✓ 오늘 A4 글씨 좋아요' : 'A4 글씨 체크는 엄마 화면에서') + '</div>' +
+    '</div>';
+}
+function compareTodayHTML() {
+  let h = '<div class="cmp-grid">' + kidCardHTML('yejun') + kidCardHTML('sungjun') + '</div>';
+  if (familyState === 'missing' || (!familyLogs && familyState !== 'loading')) {
+    h += '<p class="cmp-msg">성준이 기록은 엄마 앱(은수AI비서) 표가 준비되면 여기에 함께 나와요.</p>';
+  } else if (familyState === 'loading' && !familyLogs) {
+    h += '<p class="cmp-msg">성준이 기록을 불러오는 중이에요…</p>';
+  }
+  return h;
+}
+function compareWeekHTML() {
+  const tk = todayKey();
   const rows = recentDays(7).reverse().map(d => {
-    const min = minutesOf(pid, d);
-    const pt = (((state.pt || {})[pid] || {})[d] || {});
-    const label = Number(d.slice(5, 7)) + '월 ' + Number(d.slice(8, 10)) + '일' + (d === tk ? ' · 오늘' : '');
-    return '<div class="pt-line' + (d === tk ? ' now' : '') + '"><span>' + label + '</span><b>' + (min ? min + '분' : '—') + '</b><i>' +
-      (pt.total ? pt.total.toLocaleString('ko-KR') + '원' : '') + '</i></div>';
+    const y = apiRow('yejun', d), sg = apiRow('sungjun', d);
+    const ymin = Math.max(y ? y.minutes || 0 : 0, minutesOf(state.activeId, d));
+    const ypt = Math.max(y ? y.points || 0 : 0, (((state.pt || {})[state.activeId] || {})[d] || {}).total || 0);
+    const smin = sg ? sg.minutes || 0 : 0, spt = sg ? sg.points || 0 : 0;
+    const cell = (min, pt, note) => (min || pt ? fmtMin(min) + ' · ' + pt.toLocaleString('ko-KR') + '원' + (note ? ' ✓' : '') : '—');
+    return '<div class="cmp-week-row' + (d === tk ? ' now' : '') + '">' +
+      '<span class="cw-d">' + Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10)) + (d === tk ? ' 오늘' : '') + '</span>' +
+      '<span class="cw-c">' + cell(ymin, ypt, y && y.note_check) + '</span>' +
+      '<span class="cw-c">' + cell(smin, spt, sg && sg.note_check) + '</span>' +
+    '</div>';
   }).join('');
-  return '<div class="sec-head"><h3>요즘 기록</h3><span class="more">7일 · 공부 시간과 포인트</span></div><div class="pt-list">' + rows + '</div>';
+  return '<div class="sec-head"><h3>요즘 기록</h3><span class="more">7일</span></div>' +
+    '<div class="cmp-week"><div class="cmp-week-head"><span class="cw-d">날짜</span>' +
+    '<span class="cw-c">🐯 예준</span><span class="cw-c">📕 성준</span></div>' + rows + '</div>' +
+    '<p class="cmp-msg">✓는 엄마가 A4 노트 글씨를 봐 준 날이에요. 글씨 보너스는 이달 용돈에 더해져요.</p>';
 }
 
 function boardMiniHTML() {
@@ -4444,12 +4592,14 @@ async function init() {
   else startJoin();
 
   /* 공부 시간 재기 · 엄마 폰과 기록 맞추기 */
+  readFamilyCache();
+  loadFamily(true);
   touchTime();
   setInterval(beatTime, 30000);
   scheduleSyncLater();
   flushStudySync();
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') { flushStudySync(); refreshCurrent(); }
+    if (document.visibilityState === 'visible') { flushStudySync(); loadFamily(false); refreshCurrent(); }
     else { syncStudyNow(); }
   });
   window.addEventListener('pagehide', () => { syncStudyNow(); });
