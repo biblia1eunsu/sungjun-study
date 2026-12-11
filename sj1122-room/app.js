@@ -2,7 +2,7 @@
    - 저장 키(sungjun-study-v1)는 그대로 두고, 기존에 푼 기록은 지우지 않고 보존한다.
    - 날짜별·일차별로 답을 따로 저장해, 일차를 옮겨도 기록이 사라지지 않는다.
    - 한 문제는 한 번 풀면 '푼 것'으로 남는다. (일차를 넘겨 보거나 앱을 다시 열어도 그대로)
-   - 하루 공부 시간을 재고, 과목 완료 + 복습으로 포인트가 쌓인다. (하루 0~5,000원)
+   - 하루 공부 시간을 재고, 과목 완료 + 복습으로 포인트가 쌓인다. (하루 0~3,000원)
    - 기록은 eunsu-ai 의 /api/study-log 로 올려 엄마 폰에서 형제 비교로 본다. */
 (function () {
   'use strict';
@@ -17,12 +17,12 @@
   var SYNC_URL = 'https://eunsu-ai.vercel.app/api/study-log';
   var SYNC_Q = 'sungjun-study-syncq-v1';
 
-  /* 과목을 끝냈을 때 쌓이는 기본 포인트 — 8과목 합계 3,000원 */
-  var WEIGHTS = { math: 700, korean: 600, english: 350, hanja: 350, history: 350, science: 350, person: 150, shorts: 150 };
-  var BASE_MAX = 3000;
-  var REVIEW_PER_Q = 200;   // 다시 맞힌 문제 1문항
-  var REVIEW_CAP = 10;      // 하루 복습 인정 문항 수 → 최대 2,000원
-  var DAY_MAX = 5000;       // 학습 포인트 하루 상한
+  /* 과목을 끝냈을 때 쌓이는 기본 포인트 — 8과목 합계 2,000원 */
+  var WEIGHTS = { math: 500, korean: 400, english: 220, hanja: 220, history: 220, science: 220, person: 110, shorts: 110 };
+  var BASE_MAX = 2000;
+  var REVIEW_PER_Q = 100;   // 다시 맞힌 문제 1문항
+  var REVIEW_CAP = 10;      // 하루 복습 인정 문항 수 → 최대 1,000원
+  var DAY_MAX = 3000;       // 학습 포인트 하루 상한
   var MIN_DAY_MS = 0;
   var MAX_DAY_MS = 4 * 60 * 60 * 1000;   // 하루 4시간까지만 인정
 
@@ -296,9 +296,9 @@
   }
 
   /* ---------------- 포인트 ----------------
-     기본: 오늘 과목을 끝낸 만큼 (8과목 모두 3,000원)
-     복습: 다시 맞힌 문제 1문항 200원 (하루 10문항·2,000원까지)
-     하루 학습 포인트는 5,000원까지. */
+     기본: 오늘 과목을 끝낸 만큼 (8과목 모두 2,000원)
+     복습: 다시 맞힌 문제 1문항 100원 (하루 10문항·1,000원까지)
+     하루 학습 포인트는 3,000원까지. */
 
   function correctCount(b, dayNum) {
     var n = 0;
@@ -339,7 +339,7 @@
     });
     base = Math.min(BASE_MAX, base);
     var rv = reviewCountToday();
-    var review = Math.min(REVIEW_PER_Q * rv, 2000);
+    var review = Math.min(REVIEW_PER_Q * rv, 1000);
     var total = Math.min(DAY_MAX, base + review);
     return { base: base, review: review, total: total, reviewCount: rv, doneCount: earned.length, earned: earned };
   }
@@ -374,7 +374,7 @@
     });
     var fixed = S.fixed[date] || {};
     n = Math.min(REVIEW_CAP, n + Object.keys(fixed).length);
-    var review = Math.min(REVIEW_PER_Q * n, 2000);
+    var review = Math.min(REVIEW_PER_Q * n, 1000);
     return { base: base, review: review, total: Math.min(DAY_MAX, base + review), day: day };
   }
 
@@ -1052,7 +1052,7 @@
       if (answered) {
         out += '<div class="explain"><b>' + (picked === q.answer ? '정답' : '아쉬워요') + '</b> · ' + esc(q.explain) + '</div>';
         if (picked !== q.answer) {
-          out += '<div class="row-actions"><button class="mini" data-act="retry" data-key="' + key + '">다시 풀기 (복습 +200원)</button></div>';
+          out += '<div class="row-actions"><button class="mini" data-act="retry" data-key="' + key + '">다시 풀기 (복습 +100원)</button></div>';
         }
       }
       out += '</div>';

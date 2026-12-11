@@ -1990,13 +1990,13 @@ function hasStudiedToday(pid) { return dayStamps(pid) > 0; }
 
 /* ── 공부 시간 · 포인트 ─────────────────────────────────────────────
    엄마 폰(은수AI비서)의 공부방 화면과 같은 규칙을 씁니다.
-   기본: 오늘 과목을 끝낸 만큼 (8과목 모두 3,000원)
-   복습: 지난 날에 푼 문제나 틀렸던 문제를 다시 맞히면 1문항 200원 (하루 10문항·2,000원까지)
-   하루 학습 포인트는 5,000원까지. */
+   기본: 오늘 과목을 끝낸 만큼 (8과목 모두 2,000원)
+   복습: 지난 날에 푼 문제나 틀렸던 문제를 다시 맞히면 1문항 100원 (하루 10문항·1,000원까지)
+   하루 학습 포인트는 3,000원까지. */
 const SYNC_URL = 'https://eunsu-ai.vercel.app/api/study-log';
 const SYNC_Q = 'yejunStudyApp.syncq.v1';
-const WEIGHTS = { math: 700, english: 350, history: 350, hero: 300, news: 300, hanja: 350, speak: 300, proverb: 350 };
-const BASE_MAX = 3000, REVIEW_PER_Q = 200, REVIEW_CAP = 10, DAY_MAX = 5000;
+const WEIGHTS = { math: 500, english: 250, history: 250, hero: 167, news: 167, hanja: 250, speak: 166, proverb: 250 };
+const BASE_MAX = 2000, REVIEW_PER_Q = 100, REVIEW_CAP = 10, DAY_MAX = 3000;
 const MAX_DAY_MS = 4 * 60 * 60 * 1000, ACTIVE_GAP = 3 * 60 * 1000;
 
 function timeBox(pid, day) {
@@ -2054,7 +2054,7 @@ function pointsOf(pid, day) {
   });
   base = Math.min(BASE_MAX, base);
   const rv = reviewCountOf(pid, day);
-  const review = Math.min(REVIEW_PER_Q * rv, 2000);
+  const review = Math.min(REVIEW_PER_Q * rv, 1000);
   const total = Math.min(DAY_MAX, base + review);
   // 오늘 것은 기록으로 남긴다 (엄마 화면·이달 합계는 이 기록을 씀)
   if (day === todayKey()) {
