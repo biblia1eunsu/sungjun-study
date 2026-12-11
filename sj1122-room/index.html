@@ -13,7 +13,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="성준이 공부방">
-<link rel="stylesheet" href="./styles.css?v=16">
+<link rel="stylesheet" href="./styles.css?v=17">
 </head>
 <body>
 
@@ -61,15 +61,22 @@
       <span class="stat-label">연속 학습</span>
       <strong id="streakText">0일</strong>
     </div>
+    <div class="stat stat-points">
+      <span class="stat-label">오늘 포인트</span>
+      <strong id="pointText">0원</strong>
+      <span class="stat-sub" id="pointSub">기본 0 · 복습 0</span>
+    </div>
   </div>
 
   <div id="subjectBadges" class="badge-row" aria-label="과목별 완료 표시"></div>
 
   <div class="dayswitch">
     <button id="prevDay" class="day-btn" aria-label="이전 일차">이전</button>
+    <button id="todayBtn" class="day-btn today-btn" aria-label="오늘 일차로 돌아가기" hidden>오늘로</button>
     <div class="day-current">
       <span id="dayNum">1일차</span>
       <span id="dayTheme" class="day-theme">—</span>
+      <span id="reviewTag" class="review-tag" hidden>복습 중인 일차예요 · 푼 기록은 그대로 남아요</span>
     </div>
     <button id="nextDay" class="day-btn" aria-label="다음 일차">다음</button>
   </div>
@@ -119,6 +126,6 @@
 <script src="./data/shorts.js"></script>
 <script src="./data/shorts-quiz.js"></script>
 <script src="./data/hanja-strokes.js"></script>
-<script src="./app.js?v=16"></script>
+<script src="./app.js?v=17"></script>
 </body>
 </html>

@@ -1,6 +1,9 @@
 /* 성준이 공부방 - 앱 로직 (2026-12 개편판)
    - 저장 키(sungjun-study-v1)는 그대로 두고, 기존에 푼 기록은 지우지 않고 보존한다.
-   - 날짜별·일차별로 답을 따로 저장해, 일차를 옮겨도 기록이 사라지지 않는다. */
+   - 날짜별·일차별로 답을 따로 저장해, 일차를 옮겨도 기록이 사라지지 않는다.
+   - 한 문제는 한 번 풀면 '푼 것'으로 남는다. (일차를 넘겨 보거나 앱을 다시 열어도 그대로)
+   - 하루 공부 시간을 재고, 과목 완료 + 복습으로 포인트가 쌓인다. (하루 0~5,000원)
+   - 기록은 eunsu-ai 의 /api/study-log 로 올려 엄마 폰에서 형제 비교로 본다. */
 (function () {
   'use strict';
 
@@ -8,6 +11,20 @@
   var STORE_KEY = 'sungjun-study-v1';
   var MOM_TOPIC = 'https://ntfy.sh/biblia-sj-mom-202611';
   var CYCLE = 30;
+
+  /* 엄마 폰(은수AI비서)과 기록을 맞추는 곳 */
+  var KID = 'sungjun';
+  var SYNC_URL = 'https://eunsu-ai.vercel.app/api/study-log';
+  var SYNC_Q = 'sungjun-study-syncq-v1';
+
+  /* 과목을 끝냈을 때 쌓이는 기본 포인트 — 8과목 합계 3,000원 */
+  var WEIGHTS = { math: 700, korean: 600, english: 350, hanja: 350, history: 350, science: 350, person: 150, shorts: 150 };
+  var BASE_MAX = 3000;
+  var REVIEW_PER_Q = 200;   // 다시 맞힌 문제 1문항
+  var REVIEW_CAP = 10;      // 하루 복습 인정 문항 수 → 최대 2,000원
+  var DAY_MAX = 5000;       // 학습 포인트 하루 상한
+  var MIN_DAY_MS = 0;
+  var MAX_DAY_MS = 4 * 60 * 60 * 1000;   // 하루 4시간까지만 인정
 
   var SUBJECTS = [
     { key: 'math', label: '수학' },
@@ -20,7 +37,7 @@
     { key: 'science', label: '과학' }
   ];
 
-  var TABS = SUBJECTS.concat([{ key: 'record', label: '내 기록' }]);
+  var TABS = SUBJECTS.concat([{ key: 'record', label: '기록·포인트' }]);
 
   var SHORTS = (window.KIMJUHEA_SHORTS && window.KIMJUHEA_SHORTS.videos) || [];
   var SQZ = (window.KIMJUHEA_SHORTS_QUIZ && window.KIMJUHEA_SHORTS_QUIZ.quiz) || {};
@@ -32,6 +49,7 @@
 
   var S = loadState();
   var activeTab = 'math';
+  var viewDay = null;       // 지금 보고 있는 일차 (오늘 일차와 다르면 복습)
   var hintOpen = {};        // 문제별로 몇 단계까지 열었는지 (0~3)
   var shortsPick = null;    // 지난 영상을 직접 골랐을 때 그 번호
   var shortsPlay = null;    // 지금 재생 중인 영상 id
@@ -41,7 +59,7 @@
   var strokePlay = {};      // 획순 애니메이션 실행 표시
 
   function loadState() {
-    var fallback = { v: 2, startDate: dateKey(new Date()), day: null, theme: null, records: {}, shorts: { watched: {}, qz: {} } };
+    var fallback = { v: 3, startDate: dateKey(new Date()), day: null, theme: null, records: {}, shorts: { watched: {}, qz: {} }, time: {}, fixed: {} };
     try {
       var raw = localStorage.getItem(STORE_KEY);
       if (!raw) return fallback;
@@ -53,8 +71,10 @@
         if (!localStorage.getItem(STORE_KEY + '-backup')) localStorage.setItem(STORE_KEY + '-backup', raw);
       } catch (e0) { /* 저장 공간 부족 등은 무시 */ }
 
-      parsed.v = 2;
+      parsed.v = 3;
       parsed.records = parsed.records || {};
+      parsed.time = (parsed.time && typeof parsed.time === 'object') ? parsed.time : {};
+      parsed.fixed = (parsed.fixed && typeof parsed.fixed === 'object') ? parsed.fixed : {};
 
       Object.keys(parsed.records).forEach(function (date) {
         var r = parsed.records[date];
@@ -68,6 +88,13 @@
         }
         // 일차별 저장 칸은 비어 있는 상태로 시작한다(새 문제에 옛 답이 붙지 않게).
         if (!r.byDay[dayNum]) r.byDay[dayNum] = { ans: {}, seen: {} };
+        Object.keys(r.byDay).forEach(function (dn) {
+          var b = r.byDay[dn];
+          if (!b || typeof b !== 'object') { r.byDay[dn] = { ans: {}, seen: {} }; return; }
+          b.ans = b.ans || {};
+          b.seen = b.seen || {};
+          b.wrong = b.wrong || {};
+        });
       });
 
       if (!parsed.shorts || typeof parsed.shorts !== 'object') parsed.shorts = { watched: {}, qz: {} };
@@ -82,6 +109,14 @@
 
   function saveState() {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { /* 무시 */ }
+    scheduleSyncLater();
+  }
+
+  /* 너무 자주 쓰지 않도록 잠깐 모아서 저장 */
+  var saveTimer = null;
+  function saveSoon() {
+    if (saveTimer) return;
+    saveTimer = setTimeout(function () { saveTimer = null; saveState(); }, 400);
   }
 
   function dateKey(d) {
@@ -97,9 +132,26 @@
     if (!S.records[key]) S.records[key] = { day: null, notified: false, byDay: {} };
     var r = S.records[key];
     r.byDay = r.byDay || {};
-    if (!r.day) { r.day = nextDayNumber(); S.day = r.day; saveState(); }
     return r;
   }
+
+  /* 오늘 몇 일차인가 — 공부한 날 수를 세어 정하고, 한 번 정해지면 그날은 바뀌지 않는다.
+     (예전에는 앱을 열 때마다 다시 계산해, 이전·다음 일차를 눌렀다 돌아오면 풀었던 것이 사라진 것처럼 보였다) */
+  function nextDayNumber() {
+    var key = todayKey();
+    var n = Object.keys(S.records).filter(function (k) { return k !== key && hasAnswers(S.records[k]); }).length + 1;
+    return Math.min(CYCLE, Math.max(1, n));
+  }
+  function todayDayNum() { var r = todayRec(); return r.day || nextDayNumber(); }
+  /* 오늘 일차는 첫 답을 저장할 때 확정한다 (앱을 열기만 해서는 일차가 올라가지 않게) */
+  function ensureTodayDay() {
+    var r = todayRec();
+    if (!r.day) { r.day = nextDayNumber(); S.day = r.day; saveState(); }
+    return r.day;
+  }
+  function currentDay() { return todayDayNum(); }
+  function viewDayNum() { return viewDay || currentDay(); }
+  function isReviewView() { return viewDayNum() !== currentDay(); }
 
   function bucket(dayNum) {
     var r = todayRec();
@@ -107,17 +159,17 @@
     var b = r.byDay[dayNum];
     b.ans = b.ans || {};
     b.seen = b.seen || {};
+    b.wrong = b.wrong || {};
     return b;
   }
-
-  function currentDay() { return todayRec().day || 1; }
-  function ansBox() { return bucket(currentDay()); }
+  function ansBox() { return bucket(viewDayNum()); }
+  function writeBox() { ensureTodayDay(); return bucket(viewDayNum()); }
 
   function dayData(n) {
     for (var i = 0; i < DAYS.length; i++) { if (DAYS[i].day === n) return DAYS[i]; }
     return DAYS[0];
   }
-  function thisDay() { return dayData(currentDay()); }
+  function thisDay() { return dayData(viewDayNum()); }
 
   function hasAnswers(r) {
     if (!r) return false;
@@ -131,7 +183,7 @@
     return Object.keys(S.records).filter(function (k) { return hasAnswers(S.records[k]); });
   }
 
-  function nextDayNumber() {
+  function nextDayNumberLegacy() {
     var n = studiedDates().length + 1;
     return Math.min(CYCLE, Math.max(1, n));
   }
@@ -178,7 +230,7 @@
 
   function progressNow() {
     var b = ansBox();
-    var done = doneMap(currentDay(), b, todayKey());
+    var done = doneMap(viewDayNum(), b, todayKey());
     var n = SUBJECTS.filter(function (s) { return done[s.key]; }).length;
     return { done: done, count: n, total: SUBJECTS.length, bucket: b };
   }
@@ -200,6 +252,198 @@
     var guard = 0;
     while (studied(dateKey(d)) && guard < 400) { n++; d.setDate(d.getDate() - 1); guard++; }
     return n;
+  }
+
+  /* ---------------- 공부 시간 ----------------
+     앱을 켜고 문제를 푸는 동안의 시간을 잰다. 3분 넘게 손을 떼면 새로 시작하고,
+     화면을 보고 있는 동안에는 30초마다 조금씩 더한다 (하루 4시간까지). */
+
+  function timeToday() {
+    var k = todayKey();
+    if (!S.time) S.time = {};
+    if (!S.time[k] || typeof S.time[k] !== 'object') S.time[k] = { ms: 0, first: null, last: null };
+    var t = S.time[k];
+    t.ms = t.ms || 0;
+    return t;
+  }
+  function timeMsOn(date) {
+    var t = S.time && S.time[date];
+    return (t && t.ms) || 0;
+  }
+  function minutesOn(date) { return Math.round(timeMsOn(date) / 60000); }
+  function minutesToday() { return minutesOn(todayKey()); }
+
+  var ACTIVE_GAP = 3 * 60 * 1000;   // 이 시간 안에 한 동작은 이어서 공부한 것으로 본다
+  function touchActivity() {
+    var t = timeToday();
+    var now = Date.now();
+    if (t.last && now - t.last <= ACTIVE_GAP) t.ms += Math.min(now - t.last, ACTIVE_GAP);
+    if (!t.first) t.first = now;
+    t.last = now;
+    if (t.ms > MAX_DAY_MS) t.ms = MAX_DAY_MS;
+    saveSoon();
+  }
+  var beatTimer = null;
+  function beat() {
+    if (document.visibilityState !== 'visible') return;
+    var t = timeToday();
+    var now = Date.now();
+    if (t.last && now - t.last <= ACTIVE_GAP) {
+      t.ms += Math.min(now - t.last, 30000);
+      if (t.ms > MAX_DAY_MS) t.ms = MAX_DAY_MS;
+      saveSoon();
+    }
+  }
+
+  /* ---------------- 포인트 ----------------
+     기본: 오늘 과목을 끝낸 만큼 (8과목 모두 3,000원)
+     복습: 다시 맞힌 문제 1문항 200원 (하루 10문항·2,000원까지)
+     하루 학습 포인트는 5,000원까지. */
+
+  function correctCount(b, dayNum) {
+    var n = 0;
+    if (!b || !b.ans) return 0;
+    Object.keys(b.ans).forEach(function (key) {
+      var v = b.ans[key];
+      if (v === undefined || v === null) return;
+      if (key.charAt(0) === 'm') { if (v && v.ok) n++; return; }
+      if (typeof v === 'object') { if (v.ok) n++; return; }
+      var q = findQuizFor(dayNum, key);
+      if (q && v === q.answer) n++;
+    });
+    return n;
+  }
+
+  /* 오늘 복습으로 인정되는 문항 수 — ① 다른 일차를 다시 풀어 맞힌 것 ② 틀렸다가 다시 맞힌 것 */
+  function reviewCountToday() {
+    var day = currentDay();
+    var r = todayRec();
+    var n = 0;
+    Object.keys(r.byDay || {}).forEach(function (dn) {
+      if (Number(dn) === day) return;
+      n += correctCount(r.byDay[dn], Number(dn));
+    });
+    var fixed = S.fixed[todayKey()] || {};
+    n += Object.keys(fixed).length;
+    return Math.min(REVIEW_CAP, n);
+  }
+
+  function pointsNow() {
+    var day = currentDay();
+    var b = bucket(day);
+    var done = doneMap(day, b, todayKey());
+    var base = 0;
+    var earned = [];
+    SUBJECTS.forEach(function (s) {
+      if (done[s.key]) { base += (WEIGHTS[s.key] || 0); earned.push(s.label); }
+    });
+    base = Math.min(BASE_MAX, base);
+    var rv = reviewCountToday();
+    var review = Math.min(REVIEW_PER_Q * rv, 2000);
+    var total = Math.min(DAY_MAX, base + review);
+    return { base: base, review: review, total: total, reviewCount: rv, doneCount: earned.length, earned: earned };
+  }
+
+  function monthKey(date) { return String(date).slice(0, 7); }
+  function monthPointsNow() {
+    var mk = monthKey(todayKey());
+    var sum = 0, days = 0, minutes = 0;
+    Object.keys(S.records).forEach(function (date) {
+      if (monthKey(date) !== mk) return;
+      var pts = pointsForDate(date);
+      if (pts.total > 0) { sum += pts.total; days++; }
+      minutes += minutesOn(date);
+    });
+    return { month: mk, points: sum, days: days, minutes: minutes };
+  }
+
+  /* 지난 날짜의 포인트 — 그날 기록에서 다시 계산 (저장해 두지 않아도 언제든 같은 값) */
+  function pointsForDate(date) {
+    var r = S.records[date];
+    if (!r) return { base: 0, review: 0, total: 0, day: 1 };
+    var day = r.day || 1;
+    var b = (r.byDay || {})[day] || { ans: {} };
+    var done = doneMap(day, b, date);
+    var base = 0;
+    SUBJECTS.forEach(function (s) { if (done[s.key]) base += (WEIGHTS[s.key] || 0); });
+    base = Math.min(BASE_MAX, base);
+    var n = 0;
+    Object.keys(r.byDay || {}).forEach(function (dn) {
+      if (Number(dn) === day) return;
+      n += correctCount(r.byDay[dn], Number(dn));
+    });
+    var fixed = S.fixed[date] || {};
+    n = Math.min(REVIEW_CAP, n + Object.keys(fixed).length);
+    var review = Math.min(REVIEW_PER_Q * n, 2000);
+    return { base: base, review: review, total: Math.min(DAY_MAX, base + review), day: day };
+  }
+
+  /* ---------------- 엄마 폰과 맞추기 (eunsu-ai /api/study-log) ----------------
+     정적 페이지라 로그인 없이 올린다. 인터넷이 없으면 큐에 쌓아 두었다가 나중에 보낸다. */
+
+  function syncPayload() {
+    var day = currentDay();
+    var r = todayRec();
+    var p = pointsNow();
+    var subjects = {};
+    var done = doneMap(day, bucket(day), todayKey());
+    SUBJECTS.forEach(function (s) {
+      subjects[s.key] = { done: !!done[s.key], points: done[s.key] ? (WEIGHTS[s.key] || 0) : 0 };
+    });
+    var wrong = 0;
+    Object.keys(r.byDay || {}).forEach(function (dn) { wrong += Object.keys((r.byDay[dn] || {}).wrong || {}).length; });
+    var t = timeToday();
+    return {
+      kid: KID,
+      date: todayKey(),
+      minutes: minutesToday(),
+      startAt: t.first ? new Date(t.first).toISOString() : null,
+      endAt: t.last ? new Date(t.last).toISOString() : null,
+      base: p.base,
+      review: p.review,
+      points: p.total,
+      done: p.doneCount,
+      total: SUBJECTS.length,
+      detail: { day: day, dayTheme: (dayData(day) || {}).theme || '', subjects: subjects, reviewCount: p.reviewCount, wrong: wrong }
+    };
+  }
+
+  function readQueue() {
+    try { var v = JSON.parse(localStorage.getItem(SYNC_Q) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+  }
+  function writeQueue(q) {
+    try { localStorage.setItem(SYNC_Q, JSON.stringify((q || []).slice(-6))); } catch (e) { }
+  }
+  var syncing = false;
+  function flushSync() {
+    if (syncing) return;
+    if (!navigator.onLine) return;
+    var q = readQueue();
+    if (!q.length) return;
+    syncing = true;
+    var item = q[0];
+    fetch(SYNC_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(item)
+    }).then(function (res) {
+      if (res && res.ok) { var rest = readQueue(); rest.shift(); writeQueue(rest); }
+    }).catch(function () { /* 오프라인 — 나중에 다시 */ })
+      .then(function () { syncing = false; });
+  }
+  function syncNow() {
+    var q = readQueue();
+    var payload = syncPayload();
+    // 같은 날짜 기록은 하나만 남긴다 (최신 값으로 교체)
+    q = q.filter(function (x) { return !(x.date === payload.date); });
+    q.push(payload);
+    writeQueue(q);
+    flushSync();
+  }
+  var syncTimer = null;
+  function scheduleSyncLater() {
+    if (syncTimer) clearTimeout(syncTimer);
+    syncTimer = setTimeout(function () { syncTimer = null; syncNow(); }, 6000);
   }
 
   /* ---------------- 채점 ---------------- */
@@ -302,7 +546,8 @@
     return (list && list[idx]) ? list[idx] : null;
   }
 
-  function scoreOf(ans, prefix, total) {
+  function scoreOf(ans, prefix, total, dayNum) {
+    var dn = dayNum || viewDayNum();
     var correct = 0, answered = 0;
     for (var i = 0; i < total; i++) {
       var v = ans[prefix + i];
@@ -310,7 +555,7 @@
       answered++;
       if (prefix === 'm') { if (v && v.ok) correct++; }
       else {
-        var q = findQuizFor(currentDay(), prefix + i);
+        var q = findQuizFor(dn, prefix + i);
         if (q && v === q.answer) correct++;
       }
     }
@@ -380,7 +625,7 @@
     var d = thisDay();
     document.getElementById('todayText').textContent =
       now.getFullYear() + '년 ' + (now.getMonth() + 1) + '월 ' + now.getDate() + '일 ' + WEEKDAY[now.getDay()] +
-      ' · 한 달 코스 ' + CYCLE + '일 중 ' + d.day + '일차';
+      ' · 한 달 코스 ' + CYCLE + '일 중 ' + d.day + '일차' + (isReviewView() ? ' (복습 보기)' : '');
 
     var p = progressNow();
     document.getElementById('progText').textContent = p.count + ' / ' + p.total;
@@ -389,11 +634,22 @@
     if (bar) { bar.setAttribute('aria-valuemax', String(p.total)); bar.setAttribute('aria-valuenow', String(p.count)); }
 
     document.getElementById('streakText').textContent = streak() + '일';
+
+    var pts = pointsNow();
+    var ptEl = document.getElementById('pointText');
+    if (ptEl) ptEl.textContent = pts.total.toLocaleString('ko-KR') + '원';
+    var psEl = document.getElementById('pointSub');
+    if (psEl) psEl.textContent = '기본 ' + pts.base.toLocaleString('ko-KR') + ' · 복습 ' + pts.review.toLocaleString('ko-KR');
+    var tag = document.getElementById('reviewTag');
+    if (tag) tag.hidden = !isReviewView();
+
     document.getElementById('dayNum').textContent = d.day + '일차';
     document.getElementById('dayTheme').textContent = d.theme;
 
     document.getElementById('prevDay').disabled = d.day <= 1;
     document.getElementById('nextDay').disabled = d.day >= CYCLE;
+    var todayBtn = document.getElementById('todayBtn');
+    if (todayBtn) todayBtn.hidden = !isReviewView();
 
     var rec = todayRec();
     var notifyBtn = document.getElementById('notifyBtn');
@@ -793,6 +1049,9 @@
       out += '</div>';
       if (answered) {
         out += '<div class="explain"><b>' + (picked === q.answer ? '정답' : '아쉬워요') + '</b> · ' + esc(q.explain) + '</div>';
+        if (picked !== q.answer) {
+          out += '<div class="row-actions"><button class="mini" data-act="retry" data-key="' + key + '">다시 풀기 (복습 +200원)</button></div>';
+        }
       }
       out += '</div>';
     }
@@ -1023,19 +1282,39 @@
 
   function renderRecords() {
     var html = '';
-    var todayB = ansBox();
+    var todayB = bucket(currentDay());
     var todayDone = doneMap(currentDay(), todayB, todayKey());
     var todayCount = SUBJECTS.filter(function (s) { return todayDone[s.key]; }).length;
+    var pts = pointsNow();
+    var month = monthPointsNow();
+    var t = timeToday();
+    var span = (t.first && t.last) ? (new Date(t.first).toTimeString().slice(0, 5) + '–' + new Date(t.last).toTimeString().slice(0, 5)) : '';
 
     html += '<section class="card">';
     html += '<span class="eyebrow">오늘 기록</span>';
-    html += '<h2 class="topic-title">' + thisDay().day + '일차 · ' + esc(thisDay().theme) + '</h2>';
-    html += '<p class="lead">' + todayCount + ' / ' + SUBJECTS.length + ' 과목 완료 · ' + scoreLine(currentDay(), todayB) + '</p>';
+    html += '<h2 class="topic-title">' + dayData(currentDay()).day + '일차 · ' + esc(dayData(currentDay()).theme) + '</h2>';
+    html += '<p class="lead">' + todayCount + ' / ' + SUBJECTS.length + ' 과목 완료 · ' + (scoreLine(currentDay(), todayB) || '아직 시작 전') + '</p>';
     html += '<div class="rec-chips">' + SUBJECTS.map(function (s) {
       var sc = subjectScoreText(s.key, todayB);
       return '<span class="rec-chip' + (todayDone[s.key] ? ' done' : '') + '">' + (todayDone[s.key] ? '✓ ' : '○ ') + esc(s.label) +
         (sc ? ' <b>' + esc(sc) + '</b>' : '') + '</span>';
     }).join('') + '</div>';
+    html += '</section>';
+
+    // 오늘의 포인트 · 공부 시간
+    html += '<section class="card points-card">';
+    html += '<span class="eyebrow">오늘 포인트</span>';
+    html += '<h2 class="points-big">' + pts.total.toLocaleString('ko-KR') + '<span>원</span></h2>';
+    html += '<p class="points-line">기본 ' + pts.base.toLocaleString('ko-KR') + '원 <span>(과목 ' + pts.doneCount + '/' + SUBJECTS.length + ')</span> · 복습 ' + pts.review.toLocaleString('ko-KR') + '원 <span>(다시 맞힌 문제 ' + pts.reviewCount + '개)</span></p>';
+    html += '<div class="points-bar"><i style="width:' + Math.round(pts.total / DAY_MAX * 100) + '%"></i></div>';
+    html += '<p class="points-note">하루 ' + DAY_MAX.toLocaleString('ko-KR') + '원까지 — 기본 ' + BASE_MAX.toLocaleString('ko-KR') + '원 + 복습 ' + (REVIEW_PER_Q * REVIEW_CAP).toLocaleString('ko-KR') + '원</p>';
+    html += '<div class="points-facts">';
+    html += '<div><span>오늘 공부 시간</span><b>' + minutesToday() + '분</b>' + (span ? '<em>' + esc(span) + '</em>' : '') + '</div>';
+    html += '<div><span>이달 누적</span><b>' + month.points.toLocaleString('ko-KR') + '원</b><em>' + month.days + '일 · ' + Math.floor(month.minutes / 60) + '시간 ' + (month.minutes % 60) + '분</em></div>';
+    html += '</div>';
+    if (isReviewView()) {
+      html += '<p class="points-note">지금은 <b>' + thisDay().day + '일차</b>를 다시 보고 있어요. 다시 맞힌 문제도 오늘 복습 포인트로 쌓여요.</p>';
+    }
     html += '</section>';
 
     // 30일 지도
@@ -1076,10 +1355,12 @@
         if (!line) return;
         var dm = doneMap(Number(dn), b, date);
         var c = SUBJECTS.filter(function (s) { return dm[s.key]; }).length;
+        var dp = pointsForDate(date);
         rows += '<div class="rec-row"><span class="rec-date">' + date.slice(5) + '</span>' +
           '<span class="rec-day">' + dn + '일차</span>' +
           '<span class="rec-done' + (c >= SUBJECTS.length ? ' full' : '') + '">' + (c >= SUBJECTS.length ? '✓ 8/8' : c + '/8') + '</span>' +
-          '<span class="rec-line">' + esc(line) + '</span></div>';
+          '<span class="rec-line">' + esc(line) + '</span>' +
+          '<span class="rec-pts">' + minutesOn(date) + '분 · ' + (Number(dn) === (r.day || 1) ? dp.total.toLocaleString('ko-KR') + '원' : '') + '</span></div>';
       });
       if (r.prev && r.prev.ans && Object.keys(r.prev.ans).length) {
         var pn = Object.keys(r.prev.ans).length;
@@ -1094,7 +1375,7 @@
     html += '<section class="card rec-list">' + rows + '</section>';
 
     // 총계
-    var answered = 0, correct = 0, days = 0;
+    var correct = 0, days = 0, answered = 0;
     Object.keys(S.records).forEach(function (date) {
       var r = S.records[date];
       var any = false;
@@ -1245,6 +1526,7 @@
     var t = ev.target.closest('[data-act]');
     if (!t) return;
     var act = t.getAttribute('data-act');
+    touchActivity();
 
     if (act === 'tab') {
       activeTab = t.getAttribute('data-tab');
@@ -1255,7 +1537,14 @@
 
     if (act === 'goto') {
       var gd = Number(t.getAttribute('data-day'));
-      if (gd) { switchDayTo(gd); activeTab = 'math'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+      if (gd) { viewDay = gd === currentDay() ? null : gd; activeTab = 'math'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+      return;
+    }
+
+    if (act === 'today') {
+      viewDay = null;
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
@@ -1321,7 +1610,7 @@
 
     if (act === 'retry') {
       var rk = t.getAttribute('data-key');
-      delete ansBox().ans[rk];
+      delete writeBox().ans[rk];
       saveState();
       render();
       return;
@@ -1358,12 +1647,15 @@
 
     if (act === 'choice') {
       var key = t.getAttribute('data-k');
-      var rec2 = ansBox().ans;
+      var box2 = writeBox();
+      var rec2 = box2.ans;
       if (rec2[key] !== undefined) return;
       var idx2 = Number(t.getAttribute('data-idx'));
-      var quiz = findQuizFor(currentDay(), key);
+      var quiz = findQuizFor(viewDayNum(), key);
       if (!quiz) return;
       rec2[key] = idx2;
+      if (idx2 !== quiz.answer) box2.wrong[key] = 1;
+      else if (box2.wrong[key]) markFixed(key);
       saveState();
       render();
       checkAutoNotify();
@@ -1395,6 +1687,7 @@
 
     if (act === 'math') {
       ev.preventDefault();
+      touchActivity();
       var key = form.getAttribute('data-key');
       var input = form.querySelector('input');
       var val = input ? input.value : '';
@@ -1402,7 +1695,10 @@
       var i = Number(key.replace('m', ''));
       var problem = thisDay().math.problems[i];
       var ok = matches(val, problem.answer);
-      ansBox().ans[key] = { v: val.trim(), ok: ok };
+      var boxM = writeBox();
+      if (!ok) boxM.wrong[key] = 1;
+      else if (boxM.wrong[key]) markFixed(key);
+      boxM.ans[key] = { v: val.trim(), ok: ok };
       saveState();
       render();
       checkAutoNotify();
@@ -1412,6 +1708,7 @@
 
     if (act === 'subj') {
       ev.preventDefault();
+      touchActivity();
       var sKey = form.getAttribute('data-key');
       var ta = form.querySelector('textarea');
       var text = ta ? ta.value : '';
@@ -1419,7 +1716,11 @@
       var q = findSubj(sKey);
       if (!q) return;
       var isOpen = !!q.open;
-      ansBox().ans[sKey] = { v: text.trim(), ok: isOpen ? true : subjOk(text, q.answers) };
+      var okS = isOpen ? true : subjOk(text, q.answers);
+      var boxS = writeBox();
+      if (!okS && !isOpen) boxS.wrong[sKey] = 1;
+      else if (okS && boxS.wrong[sKey]) markFixed(sKey);
+      boxS.ans[sKey] = { v: text.trim(), ok: okS };
       saveState();
       render();
       checkAutoNotify();
@@ -1453,6 +1754,7 @@
   var autoTimer = null;
   function checkAutoNotify() {
     var p = progressNow();
+    if (isReviewView()) return;   // 복습으로 본 일차는 오늘 완료 알림과 상관없다
     if (todayRec().notified) return;
     if (p.count !== p.total) return;
     clearTimeout(autoTimer);
@@ -1461,15 +1763,12 @@
     }, 700);
   }
 
-  /* ---------------- 일차 이동 ---------------- */
+  /* ---------------- 일차 이동 ----------------
+     이전·다음 일차는 '보는 일차'만 바꿉니다. 오늘 일차와 푼 기록은 그대로 남아요. */
 
   function switchDayTo(n) {
-    var rec = todayRec();
     var next = Math.min(CYCLE, Math.max(1, n));
-    if (next === rec.day) return;
-    rec.day = next;
-    S.day = next;
-    saveState();
+    viewDay = next === currentDay() ? null : next;
     hintOpen = {};
     histPlay = null;
     shortsPlay = null;
@@ -1477,11 +1776,20 @@
     render();
   }
 
-  function shiftDay(delta) { switchDayTo((todayRec().day || 1) + delta); }
+  function shiftDay(delta) { switchDayTo(viewDayNum() + delta); }
+
+  function markFixed(key) {
+    var k = todayKey();
+    if (!S.fixed) S.fixed = {};
+    if (!S.fixed[k]) S.fixed[k] = {};
+    S.fixed[k][key] = 1;
+  }
 
   document.getElementById('prevDay').addEventListener('click', function () { shiftDay(-1); });
   document.getElementById('nextDay').addEventListener('click', function () { shiftDay(1); });
-  document.getElementById('notifyBtn').addEventListener('click', function () { notifyMom(false); });
+  var todayBtnEl = document.getElementById('todayBtn');
+  if (todayBtnEl) todayBtnEl.addEventListener('click', function () { viewDay = null; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+  document.getElementById('notifyBtn').addEventListener('click', function () { touchActivity(); notifyMom(false); });
 
   /* theme */
   function applyTheme(mode) {
@@ -1502,10 +1810,23 @@
       document.getElementById('view').innerHTML = '<section class="card"><p class="q">학습 데이터를 불러오지 못했어요. 새로고침해 주세요.</p></section>';
       return;
     }
-    if (!S.day) { S.day = todayRec().day; saveState(); }
     var savedTheme = S.theme || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     applyTheme(savedTheme);
     render();
+
+    /* 공부 시간 재기 · 엄마 폰과 맞추기 */
+    touchActivity();
+    setInterval(beat, 30000);
+    scheduleSyncLater();
+    flushSync();
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') { flushSync(); render(); }
+      else { saveState(); syncNow(); }
+    });
+    window.addEventListener('pagehide', function () { saveState(); syncNow(); });
+    window.addEventListener('online', function () { flushSync(); });
+    setInterval(function () { if (navigator.onLine) syncNow(); }, 120000);
+
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
       navigator.serviceWorker.register('./sw.js').catch(function () { /* 오프라인 캐시는 없어도 동작 */ });
     }

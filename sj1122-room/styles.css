@@ -94,6 +94,23 @@ body {
 .stat-streak { flex: 0 0 88px; display: flex; flex-direction: column; justify-content: center; text-align: center; }
 .stat-streak strong { font-size: 18px; margin-top: 2px; }
 
+.stat-points { flex: 0 0 118px; display: flex; flex-direction: column; justify-content: center; gap: 1px; background: rgba(255, 214, 102, .14); border-color: rgba(255, 214, 102, .34); }
+.stat-points strong { font-size: 17px; color: #ffe9a8; }
+.stat-sub { font-size: 10.5px; color: rgba(255, 255, 255, .68); letter-spacing: -.01em; }
+
+.review-tag {
+  display: block; margin-top: 4px;
+  font-size: 10.5px; font-weight: 700; color: #0e2140;
+  background: #ffd666; border-radius: 99px; padding: 2px 8px;
+  width: fit-content; margin-left: auto; margin-right: auto;
+}
+.review-tag[hidden] { display: none; }
+
+@media (max-width: 380px) {
+  .stat-points { flex: 0 0 104px; }
+  .stat-sub { font-size: 9.5px; }
+}
+
 .bar { margin-top: 7px; height: 7px; border-radius: 99px; background: rgba(255, 255, 255, .18); overflow: hidden; }
 .bar i { display: block; height: 100%; width: 0; border-radius: 99px; background: linear-gradient(90deg, #7ee0c9, #ffd666); transition: width .35s ease; }
 
@@ -622,3 +639,21 @@ html[data-theme="dark"] .daycell.part { background: #33280f; border-color: #6b51
 .rec-total div { display: grid; gap: 2px; }
 .rec-total span { font-size: 12px; color: var(--ink-soft); }
 .rec-total b { font-size: 20px; color: var(--ink); }
+
+/* ---------- 오늘의 포인트 · 공부 시간 ---------- */
+.points-card { background: linear-gradient(180deg, rgba(255, 214, 102, .18), rgba(255, 255, 255, 0)); }
+html[data-theme="dark"] .points-card { background: linear-gradient(180deg, rgba(255, 214, 102, .1), rgba(0, 0, 0, 0)); }
+.points-big { font-size: 34px; font-weight: 900; letter-spacing: -.03em; margin: 2px 0 4px; color: var(--ink); }
+.points-big span { font-size: 16px; font-weight: 700; margin-left: 3px; color: var(--ink-soft); }
+.points-line { font-size: 13px; color: var(--ink-soft); line-height: 1.5; }
+.points-line span { opacity: .75; }
+.points-bar { margin: 10px 0 6px; height: 9px; border-radius: 99px; background: rgba(14, 33, 64, .1); overflow: hidden; }
+html[data-theme="dark"] .points-bar { background: rgba(255, 255, 255, .12); }
+.points-bar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #ffb347, #ffd666); transition: width .4s ease; }
+.points-note { font-size: 11.5px; color: var(--ink-soft); line-height: 1.5; margin-top: 4px; }
+.points-facts { display: flex; gap: 8px; margin-top: 12px; }
+.points-facts > div { flex: 1 1 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 9px 11px; }
+.points-facts span { display: block; font-size: 11px; color: var(--ink-soft); font-weight: 600; }
+.points-facts b { display: block; font-size: 17px; font-weight: 800; margin-top: 1px; color: var(--ink); }
+.points-facts em { display: block; font-style: normal; font-size: 11px; color: var(--ink-soft); margin-top: 1px; }
+.rec-pts { grid-column: 1 / -1; margin-top: 3px; font-size: 11px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
