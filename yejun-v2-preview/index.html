@@ -1188,6 +1188,7 @@ function viewSettings() {
 /* ───────────── 20. 그리기 ───────────── */
 function render() {
   const main = $('#main'); if (!main) return;
+  const keepY = window.scrollY || 0;
   let html = '';
   if (view.name === 'home') html = viewHome();
   else if (view.name === 'subject') {
@@ -1210,8 +1211,11 @@ function render() {
     const dd = state.diary[dayKey()];
     initDiary(dd && dd.png ? dd.png : null);
   }
-  window.scrollTo(0, 0);
+  if (resetScroll) { window.scrollTo(0, 0); resetScroll = false; }
+  else window.scrollTo(0, keepY);
 }
+let resetScroll = true;
+function go(v) { view = v; resetScroll = true; render(); }
 function renderTopbar() {
   const el = $('#stampPill'); if (!el) return;
   const day = dayKey(); const doneN = SUBS.filter(s => subInfo(s.id, day).complete).length;
@@ -1248,9 +1252,9 @@ document.addEventListener('click', e => {
   if (!el) return;
   touchTime();
   const a = el.getAttribute('data-action');
-  if (a === 'open-subject') { view = { name: 'subject', sid: el.getAttribute('data-id') }; render(); return; }
-  if (a === 'nav') { view = { name: el.getAttribute('data-view') }; if (view.name === 'home') loadFamily(true); render(); return; }
-  if (a === 'back') { view = { name: 'home' }; loadFamily(false); render(); return; }
+  if (a === 'open-subject') { go({ name: 'subject', sid: el.getAttribute('data-id') }); return; }
+  if (a === 'nav') { const v = el.getAttribute('data-view'); if (v === 'home') loadFamily(true); go({ name: v }); return; }
+  if (a === 'back') { loadFamily(false); go({ name: 'home' }); return; }
   if (a === 'submit') { submitAnswer(el.getAttribute('data-sid'), el.getAttribute('data-key')); return; }
   if (a === 'retry') {
     const sid = el.getAttribute('data-sid'); const key = el.getAttribute('data-key');
