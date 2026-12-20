@@ -302,7 +302,11 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '
 const pad2 = n => String(n).padStart(2, '0');
 
 function kstShift(ms) { return new Date((ms == null ? Date.now() : ms) + 9 * 3600 * 1000); }
-function dayKey(d) { return kstShift(d ? +d : null).toISOString().slice(0, 10); }
+function dayKey(d) {
+  if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)) return d;
+  const ms = d == null ? Date.now() : (d instanceof Date ? d.getTime() : +d);
+  return new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10);
+}
 function dayNum(d) { const k = dayKey(d || new Date()); return Math.floor(Date.parse(k + 'T00:00:00Z') / 86400000); }
 function dateLabel(day) {
   const t = new Date(day + 'T00:00:00Z');
