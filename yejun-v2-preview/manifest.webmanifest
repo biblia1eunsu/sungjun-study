@@ -1,0 +1,43 @@
+{
+  "name": "예준이 공부방 (미리보기)",
+  "short_name": "예준이 공부방",
+  "description": "예준이 혼자 쓰는 초1 공부방 — 수학·영어·한국사·위인·시사상식·7급 한자·예쁘게 말하기·속담, 읽기 글 → 영상 바로보기 → 퀴즈",
+  "lang": "ko",
+  "dir": "ltr",
+  "scope": "./",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FFF7EF",
+  "theme_color": "#FF8A5B",
+  "categories": [
+    "education",
+    "kids"
+  ],
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
