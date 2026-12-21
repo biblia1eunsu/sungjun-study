@@ -194,12 +194,35 @@ button.more{text-decoration:underline;text-underline-offset:2px}
 
 /* hanja */
 .hj-char{background:#fff;border-radius:20px;padding:14px 15px;box-shadow:var(--shadow-sm);margin-top:10px}
+.hj-char.full{box-shadow:0 0 0 2px #9BE3C8, var(--shadow-sm)}
+.hj-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:-2px 0 8px}
+.hj-ord{font-size:11.5px;font-weight:800;color:var(--muted);letter-spacing:.02em}
+.hj-badge{font-size:12px;font-weight:900;color:#4B3BA8;background:#F0EDFF;border-radius:999px;padding:4px 10px;white-space:nowrap;line-height:1.3}
+.hj-badge.full{color:#0B7A61;background:var(--ok-soft)}
 .hj-top{display:flex;align-items:center;gap:14px}
 .hj-glyph{font-size:62px;font-weight:900;line-height:1;font-family:"Apple SD Gothic Neo","Noto Serif KR",serif}
 .hj-info b{font-size:17px;font-weight:900}
 .hj-info div{font-size:12.5px;color:var(--muted);font-weight:700}
 .hj-words{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .hj-words span{font-size:12px;background:#F0EDFF;color:#4B3BA8;border-radius:10px;padding:4px 8px;font-weight:700}
+.hj-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:10px 0 6px}
+.hj-tip{font-size:11.5px;font-weight:700;color:var(--muted)}
+.hj-clearall{font-size:11.5px;font-weight:800;color:#A9481A;background:#FFF0E7;border-radius:999px;padding:5px 11px;white-space:nowrap}
+.hj-clearall:disabled{opacity:.4}
+.hj-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+.hj-cell{position:relative;aspect-ratio:1/1;min-width:0;border:1.5px solid #E3D9F8;border-radius:10px;overflow:hidden;touch-action:none;
+  background:
+    linear-gradient(to right, transparent calc(50% - .5px), #E9E1F8 calc(50% - .5px), #E9E1F8 calc(50% + .5px), transparent calc(50% + .5px)),
+    linear-gradient(to bottom, transparent calc(50% - .5px), #E9E1F8 calc(50% - .5px), #E9E1F8 calc(50% + .5px), transparent calc(50% + .5px)),
+    #FFFFFF}
+.hj-cell.on{border-color:#B6A6EF;background-color:#FCFBFF}
+.hj-num{position:absolute;left:4px;top:3px;font-size:9.5px;font-weight:800;color:#A69BD8;line-height:1;pointer-events:none;z-index:1}
+.hj-x{position:absolute;right:2px;top:2px;width:20px;height:20px;border-radius:50%;background:#FFF0E7;color:#A9481A;font-size:12px;font-weight:900;line-height:20px;text-align:center;padding:0;display:none;z-index:3}
+.hj-cell.on .hj-x{display:block}
+.hj-gcell{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:min(44px,11vw);font-weight:700;line-height:1;color:rgba(75,59,168,.15);pointer-events:none;user-select:none;-webkit-user-select:none;font-family:"Apple SD Gothic Neo","Noto Serif KR",serif}
+.hj-cell canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;z-index:2}
+.hj-bar{height:6px;border-radius:999px;background:#EFE9FB;margin-top:8px;overflow:hidden}
+.hj-bar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#A99BEA,#7A6BD6);transition:width .18s}
 
 /* proverb */
 .pv-card{background:#fff;border-radius:22px;padding:15px 16px;box-shadow:var(--shadow-sm);margin-top:10px}
@@ -290,7 +313,7 @@ const DATA = {"math":[{"kind":"연산","q":"51 + 24 = ?","ans":"75","accept":["7
    - 수학: 매일 15문제 · 모두 주관식 · 틀리면 힌트 · 펜 풀이 칸
    - 영어: 오늘의 영문자 3개 쓰기 + 생활영어 Q&A · 듣기 · 쓰기
    - 한국사·위인·시사상식·한자: 이야기 + 주관식 5문제
-   - 한자: 펜으로 써 보기
+   - 한자: 10칸 연습 격자(5열×2행)에 10번 쓰기
    - 속담: 하루 3개 · 객관식 + 틀리면 힌트 후 재도전
    - 그림일기: 그림 그리기 + 일기 쓰기 (저장)
    ========================================================================= */
@@ -476,7 +499,8 @@ function subInfo(sid, day) {
   const qDone = quizzes.filter((_, k) => rec.ok[k]).length;
   if (sid === 'hanja') {
     const chars = (t && t.chars) || [];
-    const wDone = chars.filter((_, k) => rec.write[k]).length;
+    /* 10칸을 모두 쓴 글자 수. 예전 1칸 기록(rec.write[k] === 1)은 10칸 완료로 본다 */
+    const wDone = chars.filter((_, k) => hjFull(rec.write[k])).length;
     const total = quizzes.length + chars.length, done = qDone + wDone;
     return { done: done, total: total, complete: total > 0 && done === total, qDone: qDone, qTotal: quizzes.length, wDone: wDone, wTotal: chars.length };
   }
@@ -703,7 +727,8 @@ function initPads() {
     if (!w || !h) return;
     cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
     const ctx = cv.getContext('2d'); ctx.scale(dpr, dpr);
-    ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = 3.5; ctx.strokeStyle = '#2B2340';
+    const isHj = id.indexOf('hj:') === 0;
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = isHj ? 2.8 : 3.5; ctx.strokeStyle = isHj ? '#33285E' : '#2B2340';
     if (padMem[id]) { const img = new Image(); img.onload = () => { ctx.drawImage(img, 0, 0, w, h); }; img.src = padMem[id]; }
     let drawing = false, moved = false;
     const posOf = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
@@ -720,17 +745,26 @@ function initPads() {
       if (!drawing) return; drawing = false;
       if (!moved) return;
       try { padMem[id] = cv.toDataURL('image/png'); } catch (e) {}
-      if (padHooks[id]) padHooks[id](id);
+      callPadHook(id, false);
     };
     cv.addEventListener('pointerup', end);
     cv.addEventListener('pointercancel', end);
   });
 }
-function clearPad(id) {
+function wipePadCanvas(id) {
   const cv = document.querySelector('canvas[data-padcanvas="' + id + '"]');
   if (cv) { const ctx = cv.getContext('2d'); ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height); ctx.restore(); }
   delete padMem[id];
-  if (padHooks[id + ':clear']) padHooks[id + ':clear'](id);
+}
+function callPadHook(id, cleared) {
+  const k = cleared ? id + ':clear' : id;
+  if (padHooks[k]) { padHooks[k](id); return; }
+  /* 한자 10칸 캔버스(hj:<setId>:<글자>:<칸>)는 훅을 따로 등록하지 않고 여기서 처리 */
+  if (id.indexOf('hj:') === 0) hookHanjaPad(id, cleared);
+}
+function clearPad(id) {
+  wipePadCanvas(id);
+  callPadHook(id, true);
 }
 
 /* ───────────── 9. 문제 카드 ───────────── */
@@ -1016,12 +1050,92 @@ function viewTopic(sid) {
 }
 
 /* ───────────── 16. 한자 ───────────── */
+/* 한자 1개 = 10칸 연습 격자(5열×2행). rec.write[i]는 { "0": 1, ..., "9": 1 } 모양이고,
+   예전 1칸 기록(rec.write[i] === 1)은 10칸 모두 쓴 것으로 보고 그대로 보존한다. */
+function hjHas(v, k) {
+  if (v === 1 || v === true) return true;
+  return !!(v && typeof v === 'object' && v[String(k)]);
+}
+function hjCount(v) {
+  if (v === 1 || v === true) return 10;
+  if (!v || typeof v !== 'object') return 0;
+  let n = 0; for (let k = 0; k < 10; k++) if (v[String(k)]) n++;
+  return n;
+}
+function hjFull(v) { return hjCount(v) >= 10; }
+function hjGridHTML(setId, i, c, w, n) {
+  let cells = '';
+  for (let k = 0; k < 10; k++) {
+    const pid = 'hj:' + setId + ':' + i + ':' + k;
+    const on = hjHas(w, k);
+    cells += '<div class="hj-cell' + (on ? ' on' : '') + '" data-hjcell="' + i + '-' + k + '">' +
+      '<span class="hj-num">' + (k + 1) + '</span>' +
+      '<button type="button" class="hj-x" data-action="hj-cell-clear" data-hjpad="' + esc(pid) + '" aria-label="' + (k + 1) + '번 칸 지우기">×</button>' +
+      '<span class="hj-gcell" aria-hidden="true">' + esc(c.c) + '</span>' +
+      '<canvas data-padcanvas="' + esc(pid) + '"></canvas></div>';
+  }
+  return '<div class="hj-tools"><span class="hj-tip">한 칸에 한 번씩, 10번 써 봐요</span>' +
+      '<button type="button" class="hj-clearall" data-hjclearall data-action="hj-clear-all" data-hjset="' + esc(setId) + '" data-hjchar="' + i + '"' + (n === 0 ? ' disabled' : '') + '>전체 지우기</button></div>' +
+    '<div class="hj-grid" data-hjgrid="' + i + '">' + cells + '</div>' +
+    '<div class="hj-bar"><i data-hjbar style="width:' + (n * 10) + '%"></i></div>';
+}
 function hookHanjaPad(id, cleared) {
-  /* id: hj:<setId>:<index> */
-  const m = /^hj:([^:]+):(\d+)$/.exec(id); if (!m) return;
+  /* id: hj:<setId>:<charIndex>:<cellIndex> */
+  const m = /^hj:([^:]+):(\d+):(\d+)$/.exec(id); if (!m) return;
+  const i = +m[2], cell = +m[3];
   const rec = recOf(undefined, 'hanja');
-  if (cleared) delete rec.write[+m[2]]; else rec.write[+m[2]] = 1;
-  save(); afterChange('hanja'); render();
+  let v = rec.write[i];
+  if (v === 1 || v === true) {
+    /* 예전 1칸 기록은 10칸 완료로 펼쳐 둔 뒤, 지우는 칸만 뺀다 */
+    v = {}; for (let k = 0; k < 10; k++) v[String(k)] = 1;
+    rec.write[i] = v;
+  }
+  if (!v || typeof v !== 'object') { v = {}; rec.write[i] = v; }
+  if (cleared) delete v[String(cell)]; else v[String(cell)] = 1;
+  if (!Object.keys(v).length) delete rec.write[i];
+  save(); afterChange('hanja'); refreshHanjaUI();
+}
+/* 획을 그을 때마다 render()를 부르지 않고 배지·진행 막대·버튼만 갱신해 다른 칸의 잉크를 지킨다 */
+function refreshHanjaUI() {
+  if (!(view.name === 'subject' && view.sid === 'hanja')) return;
+  const main = $('#main'); if (!main) return;
+  const day = dayKey();
+  const set = contentTopic('hanja', day);
+  const rec = recOf(day, 'hanja');
+  const info = subInfo('hanja', day);
+  const chars = (set && set.chars) || [];
+  chars.forEach((c, i) => {
+    const card = main.querySelector('[data-hjcard="' + i + '"]'); if (!card) return;
+    const w = rec.write[i];
+    const n = hjCount(w), full = n >= 10;
+    card.classList.toggle('full', full);
+    const badge = card.querySelector('[data-hjbadge]');
+    if (badge) { badge.textContent = full ? '10/10 완료 ✓' : n + ' / 10'; badge.classList.toggle('full', full); }
+    const bar = card.querySelector('[data-hjbar]');
+    if (bar) bar.style.width = (n * 10) + '%';
+    const allBtn = card.querySelector('[data-hjclearall]');
+    if (allBtn) allBtn.disabled = n === 0;
+    for (let k = 0; k < 10; k++) {
+      const cell = card.querySelector('[data-hjcell="' + i + '-' + k + '"]');
+      if (cell) cell.classList.toggle('on', hjHas(w, k));
+    }
+  });
+  const pill = main.querySelector('.prog-pill');
+  if (pill) pill.textContent = info.done + '/' + info.total + (info.complete ? ' 🏅' : '');
+  const sp = main.querySelector('[data-hjprogress]');
+  if (sp) sp.textContent = info.wDone + '/' + info.wTotal + ' 글자 완성';
+  renderTopbar();
+  if (info.complete && !main.querySelector('.done-banner')) {
+    const sh = main.querySelector('.subhead');
+    if (sh) sh.insertAdjacentHTML('afterend', doneBannerHTML('hanja'));
+  }
+}
+function clearHjChar(setId, i) {
+  for (let k = 0; k < 10; k++) wipePadCanvas('hj:' + setId + ':' + i + ':' + k);
+  const rec = recOf(undefined, 'hanja');
+  delete rec.write[i];
+  save(); afterChange('hanja'); refreshHanjaUI();
+  toast('지웠어요. 다시 써 볼까?');
 }
 function viewHanja() {
   const day = dayKey(); const set = contentTopic('hanja', day); const info = subInfo('hanja', day);
@@ -1033,16 +1147,20 @@ function viewHanja() {
     '<div class="note" style="margin:0 0 8px">' + esc(set.topic) + '</div>' +
     '<div class="rc-body">' + paragraphs(set.essay) + '</div>' + vocabHTML(set.vocab) + '</div>';
   if (set.key) h += keylineHTML('hanja', set.key);
-  h += '<div class="sec-head"><h3>漢 오늘의 한자 ' + set.chars.length + '개</h3><span class="more">보고, 펜으로 써 봐요</span></div>';
+  h += '<div class="sec-head"><h3>漢 오늘의 한자 ' + set.chars.length + '개</h3><span class="more" data-hjprogress>' + info.wDone + '/' + info.wTotal + ' 글자 완성</span></div>';
   set.chars.forEach((c, i) => {
-    const done = !!rec.write[i];
-    h += '<div class="hj-char"><div class="hj-top"><div class="hj-glyph">' + esc(c.c) + '</div>' +
+    const wr = rec.write[i];
+    const n = hjCount(wr), full = n >= 10;
+    h += '<div class="hj-char' + (full ? ' full' : '') + '" data-hjcard="' + i + '">' +
+      '<div class="hj-head"><span class="hj-ord">한자 ' + (i + 1) + ' · 10번 쓰기</span>' +
+        '<span class="hj-badge' + (full ? ' full' : '') + '" data-hjbadge="' + i + '">' + (full ? '10/10 완료 ✓' : n + ' / 10') + '</span></div>' +
+      '<div class="hj-top"><div class="hj-glyph">' + esc(c.c) + '</div>' +
       '<div class="hj-info"><b>' + esc(c.hun) + ' ' + esc(c.eum) + '</b>' +
       '<div>부수 ' + esc(c.bushu || '') + ' ' + esc(c.bushu_name || '') + '</div>' +
-      '<div class="hj-words">' + (c.words || []).map(w => '<span>' + esc(w.w) + ' · ' + esc(w.m) + '</span>').join('') + '</div>' +
+      '<div class="hj-words">' + (c.words || []).map(x => '<span>' + esc(x.w) + ' · ' + esc(x.m) + '</span>').join('') + '</div>' +
       '</div></div>' +
       '<p class="note" style="margin:8px 2px 0">' + esc(c.sentence || '') + '</p>' +
-      padHTML('hj:' + set.id + ':' + i, { h: 170, guide: c.c, label: c.c + ' (' + esc(c.hun) + ' ' + esc(c.eum) + ') 써 보기', done: done }) +
+      hjGridHTML(set.id, i, c, wr, n) +
       '</div>';
   });
   h += '<div class="sec-head"><h3>🎯 오늘의 문제 ' + set.quizzes.length + '개</h3><span class="more">' + info.qDone + '/' + info.qTotal + ' 맞힘 · 주관식</span></div>';
@@ -1269,6 +1387,8 @@ document.addEventListener('click', e => {
   }
   if (a === 'mc-answer') { mcAnswer(el.getAttribute('data-sid'), el.getAttribute('data-key'), +el.getAttribute('data-i')); return; }
   if (a === 'pad-clear') { clearPad(el.getAttribute('data-pad')); return; }
+  if (a === 'hj-cell-clear') { clearPad(el.getAttribute('data-hjpad')); return; }
+  if (a === 'hj-clear-all') { clearHjChar(el.getAttribute('data-hjset'), +el.getAttribute('data-hjchar')); return; }
   if (a === 'speak') { speakText(el.getAttribute('data-text') || ''); return; }
   if (a === 'speak-file') { playFile(el.getAttribute('data-src'), el.getAttribute('data-fallback')); return; }
   if (a === 'save-name') {
@@ -1300,13 +1420,7 @@ function init() {
       padHooks['qa:a' + i + ':clear'] = function (id) { hookEnglishPad(id, true); };
     }
   })();
-  if (DATA.hanja) DATA.hanja.forEach(set => {
-    (set.chars || []).forEach((c, i) => {
-      const id = 'hj:' + set.id + ':' + i;
-      padHooks[id] = function (pid) { hookHanjaPad(pid, false); };
-      padHooks[id + ':clear'] = function (pid) { hookHanjaPad(pid, true); };
-    });
-  });
+  /* 한자 10칸 캔버스(hj:*)는 callPadHook에서 hookHanjaPad로 바로 이어 준다 */
   if ('serviceWorker' in navigator) {
     try { navigator.serviceWorker.register('./sw.js'); } catch (e) {}
   }

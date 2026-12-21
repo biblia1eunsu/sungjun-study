@@ -1,8 +1,9 @@
 /* 예준이 공부방 · Service Worker
    - 앱 셸은 오프라인 캐시
    - 문서(HTML)는 네트워크 우선 → 새 버전이 바로 반영되고, 오프라인이면 캐시로 동작
-   - 2026-12-20 v10: 공부방 v2 전면 개편 (주관식·힌트·펜 칸·그림일기) */
-const CACHE = 'yejun-study-v10';
+   - 2026-12-20 v10: 공부방 v2 전면 개편 (주관식·힌트·펜 칸·그림일기)
+   - 2026-12-21 v11: 한자 10칸 연습 격자(5열×2행, 10번 쓰기) */
+const CACHE = 'yejun-study-v11';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {
