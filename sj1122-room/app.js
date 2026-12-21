@@ -1,8 +1,10 @@
-/* 성준이 공부방 - 앱 로직 (2026-12 개편판)
+/* 성준이 공부방 - 앱 로직 (2026-12-21 v2 개편판)
    - 저장 키(sungjun-study-v1)는 그대로 두고, 기존에 푼 기록은 지우지 않고 보존한다.
    - 날짜별·일차별로 답을 따로 저장해, 일차를 옮겨도 기록이 사라지지 않는다.
    - 한 문제는 한 번 풀면 '푼 것'으로 남는다. (일차를 넘겨 보거나 앱을 다시 열어도 그대로)
    - 하루 공부 시간을 재고, 과목 완료 + 복습으로 포인트가 쌓인다. (하루 0~3,000원)
+   - 수학 20문제 주관식·단계별 힌트·펜 풀이칸, 발리 실전 회화, 한자 10칸 연습 격자,
+     한국사 스토리텔링, 일기장(타자) 탭을 담았다.
    - 기록은 eunsu-ai 의 /api/study-log 로 올려 엄마 폰에서 형제 비교로 본다. */
 (function () {
   'use strict';
@@ -37,7 +39,7 @@
     { key: 'science', label: '과학' }
   ];
 
-  var TABS = SUBJECTS.concat([{ key: 'record', label: '기록·포인트' }]);
+  var TABS = SUBJECTS.concat([{ key: 'diary', label: '일기장' }, { key: 'record', label: '기록·포인트' }]);
 
   var SHORTS = (window.KIMJUHEA_SHORTS && window.KIMJUHEA_SHORTS.videos) || [];
   var SQZ = (window.KIMJUHEA_SHORTS_QUIZ && window.KIMJUHEA_SHORTS_QUIZ.quiz) || {};
@@ -51,6 +53,9 @@
   var activeTab = 'math';
   var viewDay = null;       // 지금 보고 있는 일차 (오늘 일차와 다르면 복습)
   var hintOpen = {};        // 문제별로 몇 단계까지 열었는지 (0~3)
+  var diaryPick = null;     // 일기장에서 열어 둔 지난 날짜 (null이면 오늘)
+  var solOpen = {};         // 수학 '풀이 보기' 펼침 상태 (일차:키)
+  var padMem = {};          // 펜 풀이칸·한자 칸 캔버스 그림 기억 (재렌더해도 유지)
   var shortsPick = null;    // 지난 영상을 직접 골랐을 때 그 번호
   var shortsPlay = null;    // 지금 재생 중인 영상 id
   var shortsListAll = false;
@@ -59,7 +64,7 @@
   var strokePlay = {};      // 획순 애니메이션 실행 표시
 
   function loadState() {
-    var fallback = { v: 3, startDate: dateKey(new Date()), day: null, theme: null, records: {}, shorts: { watched: {}, qz: {} }, time: {}, fixed: {} };
+    var fallback = { v: 3, startDate: dateKey(new Date()), day: null, theme: null, records: {}, shorts: { watched: {}, qz: {} }, time: {}, fixed: {}, diary: {} };
     try {
       var raw = localStorage.getItem(STORE_KEY);
       if (!raw) return fallback;
@@ -94,12 +99,14 @@
           b.ans = b.ans || {};
           b.seen = b.seen || {};
           b.wrong = b.wrong || {};
+          b.write = b.write || {};
         });
       });
 
       if (!parsed.shorts || typeof parsed.shorts !== 'object') parsed.shorts = { watched: {}, qz: {} };
       if (!parsed.shorts.watched || typeof parsed.shorts.watched !== 'object') parsed.shorts.watched = {};
       if (!parsed.shorts.qz || typeof parsed.shorts.qz !== 'object') parsed.shorts.qz = {};
+      if (!parsed.diary || typeof parsed.diary !== 'object') parsed.diary = {};
       if (!parsed.startDate) parsed.startDate = dateKey(new Date());
       return parsed;
     } catch (e) {
@@ -160,6 +167,7 @@
     b.ans = b.ans || {};
     b.seen = b.seen || {};
     b.wrong = b.wrong || {};
+    b.write = b.write || {};
     return b;
   }
   function ansBox() { return bucket(viewDayNum()); }
@@ -215,16 +223,18 @@
     var d = dayData(dayNum);
     var ans = (b && b.ans) || {};
     var seen = (b && b.seen) || {};
-    var travel = [0, 1, 2, 3, 4].every(function (i) { return !!seen['t' + i]; });
+    var trItems = (d.english && d.english.travel && d.english.travel.items) || [];
+    var travel = trItems.every(function (it, i) { return !!seen['t' + i]; });
+    var nq = (d.english && d.english.news && d.english.news.quiz) ? d.english.news.quiz.length : 0;
     return {
-      math: allAnswered(ans, 'm', 3),
-      korean: allAnswered(ans, 'k', 3),
+      math: allAnswered(ans, 'm', (d.math.problems || []).length),
+      korean: allAnswered(ans, 'k', koreanQuiz(d).length),
       shorts: dateStr ? shortsDoneOn(dateStr) : shortsQuizDone(currentShortVideo().id),
-      english: travel && allAnswered(ans, 'eq', 2),
+      english: travel && allAnswered(ans, 'eq', nq),
       hanja: !!(d.hanja && d.hanja.quiz && allAnswered(ans, 'j', d.hanja.quiz.length)),
       history: allAnswered(ans, 'h', (d.history.quiz || []).length),
-      person: allAnswered(ans, 'p', 3),
-      science: allAnswered(ans, 's', 3) && ans.st0 !== undefined
+      person: allAnswered(ans, 'p', (d.person.questions || []).length),
+      science: allAnswered(ans, 's', (d.science.quiz || []).length) && ans.st0 !== undefined
     };
   }
 
@@ -450,26 +460,35 @@
 
   /* ---------------- 채점 ---------------- */
 
+  /* 수학 주관식 비교 — 공백·쉼표·대소문자·단위를 가볍게 무시하고,
+     분수·소수는 숫자로 바꿔 견준다. (예: 3/4 = 0.75, 135 = 135㎠ = 135 cm2) */
+  var UNIT_RE = /(제곱센티미터|세제곱센티미터|제곱미터|세제곱미터|퍼센트|프로|cm\^?[23]?|mm\^?[23]?|m\^?[23]?|km|kg|ml|[lg]|%|개|명|번|배|원|도|점|살|세|장|병|쪽|그루|봉지|도막|바퀴|분|초|시간)$/;
+
   function norm(s) {
-    return String(s == null ? '' : s)
-      .toLowerCase()
+    var t = String(s == null ? '' : s);
+    try { t = t.normalize('NFKC'); } catch (e) { }
+    t = t.toLowerCase()
       .replace(/\s+/g, '')
-      .replace(/[()]/g, '')
-      .replace(/cm2|cm²|cm3|cm³|cm/g, '')
-      .replace(/개|컵|명|번|배|원|도/g, '')
+      .replace(/,/g, '')
+      .replace(/[()\[\]{}]/g, '')
       .replace(/입니다|이에요|예요/g, '')
-      .replace(/[.,]$/g, '');
+      .replace(/[.!?~"'“”‘’·…]/g, '');
+    for (var k = 0; k < 4; k++) {
+      var u = t.replace(UNIT_RE, '');
+      if (u === t) break;
+      t = u;
+    }
+    return t;
   }
 
   function toNum(s) {
     var t = norm(s);
-    if (/^-?\d+(\.\d+)?\/\d+(\.\d+)?$/.test(t)) {
-      var p = t.split('/');
-      var v = parseFloat(p[0]) / parseFloat(p[1]);
-      return isFinite(v) ? v : null;
-    }
-    if (/^-?\d+(\.\d+)?$/.test(t)) return parseFloat(t);
-    return null;
+    var m = /^(-?\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?$/.exec(t);
+    if (!m) return null;
+    var a = parseFloat(m[1]);
+    var b = m[2] !== undefined ? parseFloat(m[2]) : 1;
+    if (!isFinite(a) || !isFinite(b) || !b) return null;
+    return a / b;
   }
 
   function matches(input, answers) {
@@ -477,11 +496,17 @@
     if (!n) return false;
     var x = toNum(n);
     for (var i = 0; i < answers.length; i++) {
-      if (norm(answers[i]) === n) return true;
-      var y = toNum(answers[i]);
-      if (x !== null && y !== null && Math.abs(x - y) < 1e-9) return true;
+      var a = answers[i];
+      if (a === undefined || a === null) continue;
+      if (norm(a) === n) return true;
+      var y = toNum(a);
+      if (x !== null && y !== null && Math.abs(x - y) <= 1e-6 * Math.max(1, Math.abs(x), Math.abs(y))) return true;
     }
     return false;
+  }
+
+  function stripHintStep(h) {
+    return String(h == null ? '' : h).replace(/^\s*\d+단계\s*·\s*/, '').trim();
   }
 
   // 주관식: 정답 낱말이 들어 있으면 맞음
@@ -539,7 +564,7 @@
     return [];
   }
 
-  function quizList(prefix) { return quizFor(currentDay(), prefix); }
+  function quizList(prefix) { return quizFor(viewDayNum(), prefix); }
 
   function findQuizFor(dayNum, key) {
     var prefix = key.replace(/\d+$/, '');
@@ -595,21 +620,22 @@
   /* ---------------- header ---------------- */
 
   function subjectScoreText(key, b) {
+    var d = thisDay();
     var ans = b.ans || {};
-    if (key === 'math') { var m = scoreOf(ans, 'm', 3); return m.answered ? m.correct + '/3' : ''; }
-    if (key === 'korean') { var k = scoreOf(ans, 'k', 3); return k.answered ? k.correct + '/3' : ''; }
-    if (key === 'english') { var e = scoreOf(ans, 'eq', 2); return e.answered ? e.correct + '/2' : ''; }
+    if (key === 'math') { var mt = (d.math.problems || []).length; var m = scoreOf(ans, 'm', mt); return m.answered ? m.correct + '/' + mt : ''; }
+    if (key === 'korean') { var kt = koreanQuiz(d).length; var k = scoreOf(ans, 'k', kt); return k.answered ? k.correct + '/' + kt : ''; }
+    if (key === 'english') { var et = (d.english.news.quiz || []).length; var e = scoreOf(ans, 'eq', et); return e.answered ? e.correct + '/' + et : ''; }
     if (key === 'hanja') { var j = scoreOf(ans, 'j', 4); return j.answered ? j.correct + '/4' : ''; }
     if (key === 'history') {
-      var d = thisDay();
       var h = scoreOf(ans, 'h', (d.history.quiz || []).length);
       return h.answered ? h.correct + '/' + h.total : '';
     }
-    if (key === 'person') { var p = subjScore(ans, 'p', 3); return p.answered ? p.answered + '/3' : ''; }
+    if (key === 'person') { var pt = (d.person.questions || []).length; var p = subjScore(ans, 'p', pt); return p.answered ? p.answered + '/' + pt : ''; }
     if (key === 'science') {
-      var s = scoreOf(ans, 's', 3);
+      var st = (d.science.quiz || []).length;
+      var s = scoreOf(ans, 's', st);
       var n = s.answered + (ans.st0 !== undefined ? 1 : 0);
-      return n ? s.correct + '+' + (ans.st0 !== undefined ? 1 : 0) + '/4' : '';
+      return n ? s.correct + '+' + (ans.st0 !== undefined ? 1 : 0) + '/' + (st + 1) : '';
     }
     if (key === 'shorts') {
       var v = currentShortVideo();
@@ -682,9 +708,12 @@
   function renderTabs() {
     var p = progressNow();
     var nav = document.getElementById('tabs');
+    var todayDiary = S.diary && S.diary[todayKey()];
     nav.innerHTML = TABS.map(function (s) {
       var on = s.key === activeTab;
-      var done = s.key === 'record' ? false : !!p.done[s.key];
+      var done = false;
+      if (s.key === 'diary') done = !!(todayDiary && String(todayDiary.text || '').trim());
+      else if (s.key !== 'record') done = !!p.done[s.key];
       return '<button class="tab' + (done ? ' done' : '') + '" role="tab" data-act="tab" data-tab="' + s.key +
         '" aria-selected="' + (on ? 'true' : 'false') + '">' +
         '<span class="dot" aria-hidden="true"></span>' + esc(s.label) + '</button>';
@@ -695,13 +724,112 @@
     }
   }
 
+  /* ---------------- 펜 칸(캔버스) ----------------
+     문제마다·한자 칸마다 펜으로 쓸 수 있는 캔버스. 획을 그리면 padMem에 그림을 기억해 두어
+     다시 render()되어도 지워지지 않는다. 터치·마우스·애플펜슬 모두 pointer 이벤트로 받는다. */
+
+  function padHTML(id, o) {
+    o = o || {};
+    return '<div class="pad' + (o.cls ? ' ' + o.cls : '') + '">' +
+      '<div class="pad-top"><span>' + esc(o.label || '✍️ 풀이 칸') + '</span>' +
+      '<button type="button" class="pad-clear" data-act="padClear" data-pad="' + esc(id) + '">지우기</button></div>' +
+      '<div class="pad-wrap" style="height:' + (o.h || 140) + 'px">' +
+      '<canvas data-padcanvas="' + esc(id) + '"></canvas></div></div>';
+  }
+
+  function initPads() {
+    var cvs = document.querySelectorAll('canvas[data-padcanvas]');
+    for (var i = 0; i < cvs.length; i++) initPad(cvs[i]);
+  }
+
+  function initPad(cv) {
+    if (cv.__init) return;
+    cv.__init = 1;
+    var id = cv.getAttribute('data-padcanvas');
+    var wrap = cv.parentElement;
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var w = wrap.clientWidth, h = wrap.clientHeight;
+    if (!w || !h) return;
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(h * dpr);
+    var ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    var isHj = id.indexOf('hj:') === 0;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = isHj ? 3 : 3.2;
+    var ink = '';
+    try { ink = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim(); } catch (e) { }
+    ctx.strokeStyle = ink || '#12203a';
+    if (padMem[id]) {
+      var img = new Image();
+      img.onload = function () { try { ctx.drawImage(img, 0, 0, w, h); } catch (e) { } };
+      img.src = padMem[id];
+    }
+    var drawing = false, moved = false, lastX = 0, lastY = 0;
+    function posOf(e) {
+      var r = cv.getBoundingClientRect();
+      return [e.clientX - r.left, e.clientY - r.top];
+    }
+    cv.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      drawing = true; moved = false;
+      try { cv.setPointerCapture(e.pointerId); } catch (err) { }
+      var p = posOf(e);
+      lastX = p[0]; lastY = p[1];
+      ctx.beginPath();
+      ctx.moveTo(p[0], p[1]);
+      ctx.lineTo(p[0] + 0.01, p[1] + 0.01);
+      ctx.stroke();
+    });
+    cv.addEventListener('pointermove', function (e) {
+      if (!drawing) return;
+      e.preventDefault();
+      var p = posOf(e);
+      ctx.beginPath();
+      ctx.moveTo(lastX, lastY);
+      ctx.lineTo(p[0], p[1]);
+      ctx.stroke();
+      lastX = p[0]; lastY = p[1];
+      moved = true;
+    });
+    function end() {
+      if (!drawing) return;
+      drawing = false;
+      if (!moved) return;
+      try { padMem[id] = cv.toDataURL('image/png'); } catch (err) { }
+      if (isHj) hookHanjaPad(id);
+    }
+    cv.addEventListener('pointerup', end);
+    cv.addEventListener('pointercancel', end);
+  }
+
+  function wipePadCanvas(id) {
+    var cv = document.querySelector('canvas[data-padcanvas="' + id + '"]');
+    if (cv) {
+      var ctx = cv.getContext('2d');
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.restore();
+    }
+    delete padMem[id];
+  }
+
+  function clearPad(id) {
+    wipePadCanvas(id);
+    toast('풀이 칸을 지웠어요.');
+  }
+
   /* ---------------- 수학 ---------------- */
 
   function renderMath() {
     var d = thisDay();
     var m = d.math;
+    var dn = viewDayNum();
     var b = ansBox();
     var rec = b.ans;
+    var probs = m.problems || [];
     var html = '';
     html += '<section class="card">';
     html += '<span class="eyebrow">최상위 사고력 수학 · 초5 심화</span>';
@@ -709,51 +837,74 @@
     html += '<p class="lead">' + esc(m.intro) + '</p>';
     html += '</section>';
 
-    html += '<div class="section-head"><h2>오늘의 3문제</h2><span>힌트를 한 단계씩 열어 보세요</span></div>';
+    html += '<div class="section-head"><h2>오늘의 ' + probs.length + '문제</h2><span>주관식 · 틀리면 힌트가 한 단계씩 열려요</span></div>';
 
-    m.problems.forEach(function (p, i) {
+    probs.forEach(function (p, i) {
       var key = 'm' + i;
       var a = rec[key];
-      var open = hintOpen[key] || 0;
+      var ok = !!(a && a.ok);
+      var wrong = !!(a && !a.ok);
+      var hints = (p.hints && p.hints.length) ? p.hints : (p.hint ? [p.hint] : []);
+      var open = Math.min(hints.length, hintOpen[key] || 0);
+      var solKey = dn + ':' + key;
+      var solShown = ok || !!solOpen[solKey];
+      var padId = 'm:' + dn + ':' + i;
       html += '<section class="card problem">';
       html += '<div class="p-head"><span class="level ' + esc(p.level) + '">' + esc(p.level) + '</span>' +
-        '<span class="p-num">문제 ' + (i + 1) + ' / 3</span></div>';
+        '<span class="p-num">문제 ' + (i + 1) + ' / ' + probs.length + '</span>' +
+        (ok ? '<span class="p-ok">✓ 맞혔어요</span>' : '') + '</div>';
       html += '<p class="q">' + esc(p.q).replace(/\n/g, '<br>') + '</p>';
 
-      if (a === undefined) {
+      if (!ok) {
         html += '<form class="answer-row" data-act="math" data-key="' + key + '">' +
           '<input type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" ' +
-          'placeholder="답을 입력하세요 (예: 3/4, 12)" aria-label="문제 ' + (i + 1) + ' 답">' +
-          '<button class="btn" type="submit">확인</button></form>';
-      } else {
-        html += '<p class="verdict ' + (a.ok ? 'ok' : 'no') + '">' +
-          (a.ok ? '✓ 정답입니다.' : '✗ 다시 생각해 볼까요? 내 답: ' + esc(a.v)) + '</p>';
+          'value="' + esc(wrong ? a.v : '') + '" ' +
+          'placeholder="답을 입력하세요' + (p.unit ? ' (단위: ' + esc(p.unit) + ')' : '') + '" aria-label="문제 ' + (i + 1) + ' 답">' +
+          '<button class="btn" type="submit">정답 확인</button></form>';
+      }
+      if (wrong) {
+        html += '<p class="verdict no">✗ 다시 생각해 볼까요? 내 답: ' + esc(a.v) + '</p>';
+      } else if (ok) {
+        html += '<p class="verdict ok">✓ 정답입니다.</p>';
       }
 
-      // 단계별 힌트
-      html += '<div class="hints">';
-      for (var h = 0; h < open && h < p.hints.length; h++) {
-        html += '<div class="hint-step"><b>' + (h + 1) + '단계 힌트</b><span>' + esc(p.hints[h]) + '</span></div>';
+      // 단계별 힌트 (틀리면 하나씩 자동으로 열린다)
+      if (hints.length && open > 0) {
+        html += '<div class="hints">';
+        for (var h = 0; h < open; h++) {
+          html += '<div class="hint-step"><b>힌트 ' + (h + 1) + (hints.length > 1 ? '단계' : '') + '</b><span>' + esc(stripHintStep(hints[h])) + '</span></div>';
+        }
+        html += '</div>';
       }
       html += '<div class="hint-actions">';
-      if (open < p.hints.length) {
+      if (hints.length && open < hints.length && !ok) {
         html += '<button class="btn ghost small" data-act="hintNext" data-key="' + key + '">' +
-          '힌트 ' + (open + 1) + '단계 보기</button>';
+          '힌트 ' + (open + 1) + (hints.length > 1 ? '단계' : '') + ' 보기</button>';
       }
-      if (open > 0) {
+      if (hints.length > 1 && open > 0) {
         html += '<button class="mini" data-act="hintClose" data-key="' + key + '">힌트 접기</button>';
       }
-      html += '</div></div>';
+      if (!ok) {
+        html += '<button class="mini" data-act="solToggle" data-key="' + key + '">' + (solShown ? '풀이 숨기기' : '풀이 보기') + '</button>';
+      }
+      html += '</div>';
 
-      if (a !== undefined) {
-        html += '<div class="solution"><b>풀이</b>' + esc(p.solution) + '</div>';
+      if (solShown) {
+        html += '<div class="solution"><b>풀이</b>' + esc(p.explain) +
+          (p.answer ? '<span class="sol-ans">정답: ' + esc(p.answer) + (p.unit ? ' ' + esc(p.unit) : '') + '</span>' : '') + '</div>';
+      }
+
+      // 문제마다 펜으로 식을 쓸 수 있는 풀이칸
+      html += padHTML(padId, { label: '✍️ 풀이 칸 — 펜으로 식을 써 보세요', h: 140, cls: 'lines' });
+
+      if (ok) {
         html += '<div class="row-actions"><button class="btn ghost small" data-act="retry" data-key="' + key + '">다시 풀기</button></div>';
       }
       html += '</section>';
     });
 
-    var sc = scoreOf(rec, 'm', 3);
-    html += '<p class="score-row"><span>지금까지 ' + sc.answered + '/3 문제 확인</span><b>' +
+    var sc = scoreOf(rec, 'm', probs.length);
+    html += '<p class="score-row"><span>' + sc.answered + ' / ' + probs.length + ' 문제 풀었어요</span><b>' +
       (sc.answered ? '맞힌 문제 ' + sc.correct + '개' : '천천히 시작해 보자') + '</b></p>';
     html += doneFlag('math');
     return html;
@@ -766,26 +917,30 @@
     var e = d.english;
     var b = ansBox();
     var rec = b.ans, seen = b.seen;
+    var items = (e.travel && e.travel.items) || [];
     var html = '';
 
-    html += '<div class="section-head"><h2>여행 영어</h2><span>2027년 1월, 발리에서 쓸 5문장</span></div>';
-    html += '<section class="card">';
-    html += '<span class="eyebrow">' + esc(e.travel.theme) + '</span>';
-    html += '<p class="lead">발음 버튼을 눌러 듣고, 해석 보기로 뜻을 확인하세요.</p>';
-    e.travel.items.forEach(function (it, i) {
-      var open = !!seen['t' + i];
-      html += '<div class="sentence' + (open ? ' open' : '') + '">';
-      html += '<span class="num">' + (i + 1) + '</span>';
-      html += '<div class="body"><div class="en">' + esc(it.en) + '</div><div class="ko">' + esc(it.ko) + '</div></div>';
-      html += '<div class="tools">';
-      html += '<button class="mini" data-act="speak" data-i="' + i + '" aria-label="' + (i + 1) + '번 문장 발음 듣기">발음</button>';
-      html += '<button class="mini' + (open ? ' on' : '') + '" data-act="reveal" data-k="t' + i + '">' + (open ? '해석 닫기' : '해석 보기') + '</button>';
-      html += '</div></div>';
+    html += '<div class="section-head"><h2>발리 실전 회화</h2><span>2027년 1월, 발리에서 쓸 ' + items.length + '가지 대화</span></div>';
+    html += '<p class="lead" style="margin:0 4px 8px">상대방 말을 듣고 → 내 대답을 들어 봐요. 듣기 버튼을 누르면 오늘 회화를 읽은 것으로 쳐요.</p>';
+    items.forEach(function (it, i) {
+      var heard = !!seen['t' + i];
+      html += '<section class="card dlg' + (heard ? ' heard' : '') + '" data-dlg="' + i + '">';
+      html += '<div class="dlg-row"><div class="dlg-label"><span class="dlg-num">' + (i + 1) + '</span>🗣️ 상대방 말 <span class="dlg-sub">듣리는 문장</span>' +
+        (heard ? '<span class="dlg-ck">✓ 들었어요</span>' : '') + '</div>' +
+        '<button class="mini" data-act="speakHeard" data-i="' + i + '" aria-label="' + (i + 1) + '번 상대방 말 듣기">🔊 듣기</button></div>';
+      html += '<div class="dlg-en">' + esc(it.heard_en) + '</div>';
+      html += '<div class="dlg-ko">' + esc(it.heard_ko) + '</div>';
+      html += '<div class="dlg-arrow">↓ 이제 내 차례</div>';
+      html += '<div class="dlg-row"><div class="dlg-label">💬 내 대답</div>' +
+        '<button class="mini" data-act="speakReply" data-i="' + i + '" aria-label="' + (i + 1) + '번 내 대답 듣기">🔊 듣기</button></div>';
+      html += '<div class="dlg-en reply">' + esc(it.en) + '</div>';
+      html += '<div class="dlg-ko">' + esc(it.ko) + '</div>';
+      html += '<div class="dlg-tip">💡 ' + esc(it.tip) + '</div>';
+      html += '</section>';
     });
-    html += '</section>';
 
     var n = e.news;
-    html += '<div class="section-head"><h2>영자신문 1편</h2><span>문장별 해석 · 단어 5개 · 퀴즈 2문항</span></div>';
+    html += '<div class="section-head"><h2>영자신문 1편</h2><span>본문 ' + n.body.length + '문장 · 단어 ' + n.words.length + '개 · 퀴즈 ' + n.quiz.length + '문항</span></div>';
     html += '<section class="card">';
     html += '<span class="eyebrow">Junior Times</span>';
     html += '<h3 class="news-title">' + esc(n.title) + '</h3>';
@@ -806,10 +961,32 @@
     }).join('') + '</div>';
     html += '</section>';
 
-    html += '<div class="section-head"><h2>독해 확인 퀴즈</h2><span>2문항</span></div>';
+    html += '<div class="section-head"><h2>독해 확인 퀴즈</h2><span>' + n.quiz.length + '문항</span></div>';
     html += '<section class="card">' + quizHtml(quizList('eq'), 'eq', rec) + '</section>';
     html += doneFlag('english');
     return html;
+  }
+
+  function markTravelSeen(i) {
+    var k = 't' + i;
+    var b = writeBox();
+    if (b.seen[k]) return;
+    b.seen[k] = 1;
+    saveState();
+    var dlg = document.querySelector('[data-dlg="' + i + '"]');
+    if (dlg) {
+      dlg.classList.add('heard');
+      var lab = dlg.querySelector('.dlg-label');
+      if (lab && !lab.querySelector('.dlg-ck')) {
+        var sp = document.createElement('span');
+        sp.className = 'dlg-ck';
+        sp.textContent = '✓ 들었어요';
+        lab.appendChild(sp);
+      }
+    }
+    renderHeader();
+    renderTabs();
+    checkAutoNotify();
   }
 
   /* ---------------- 한국사 ---------------- */
@@ -842,8 +1019,20 @@
     html += '<div class="hist-actions">';
     html += '<a class="link-btn" href="https://www.youtube.com/watch?v=' + h.video.id + '" target="_blank" rel="noopener">유튜브 앱에서 크게 보기</a>';
     html += '</div>';
-    html += '<ul class="points">' + h.points.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul>';
     html += '</section>';
+
+    // 영상 바로 아래 — 이어 읽는 스토리텔링
+    if (h.story && h.story.length) {
+      html += '<div class="section-head"><h2>이어 읽는 역사 이야기</h2><span>영상에서 본 내용을 글로 이어서</span></div>';
+      html += '<section class="card story-card">';
+      html += '<div class="story">' + h.story.map(function (para) { return '<p class="body-text">' + esc(para) + '</p>'; }).join('') + '</div>';
+      if (h.points && h.points.length) {
+        html += '<div class="story-points"><b>오늘의 핵심 정리</b><ul class="points">' + h.points.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul></div>';
+      }
+      html += '</section>';
+    } else if (h.points && h.points.length) {
+      html += '<section class="card"><ul class="points">' + h.points.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul></section>';
+    }
 
     var qs = quizList('h');
     html += '<div class="section-head"><h2>한국사능력검정시험 대비 ' + qs.length + '문제</h2><span>5지선다 · 답을 고르면 바로 채점</span></div>';
@@ -942,33 +1131,160 @@
       paths + nums + '</svg>';
   }
 
+  /* 한자 1개 = 10칸 연습 격자(5열×2행). write 기록은 { "0": 1, ..., "9": 1 } 모양이고,
+     예전 1칸 기록(1 또는 true)은 10칸을 모두 쓴 것으로 보고 그대로 보존한다. */
+  function hjHas(v, k) {
+    if (v === 1 || v === true) return true;
+    return !!(v && typeof v === 'object' && v[String(k)]);
+  }
+  function hjCount(v) {
+    if (v === 1 || v === true) return 10;
+    if (!v || typeof v !== 'object') return 0;
+    var n = 0;
+    for (var k = 0; k < 10; k++) { if (v[String(k)]) n++; }
+    return n;
+  }
+  function hjGridHTML(dn, i, c, wr) {
+    var n = hjCount(wr);
+    var cells = '';
+    for (var k = 0; k < 10; k++) {
+      var pid = 'hj:' + dn + ':' + i + ':' + k;
+      var on = hjHas(wr, k);
+      cells += '<div class="hj-cell' + (on ? ' on' : '') + '" data-hjcell="' + i + '-' + k + '">' +
+        '<span class="hj-num">' + (k + 1) + '</span>' +
+        '<button type="button" class="hj-x" data-act="hjClearCell" data-hjpad="' + esc(pid) + '" aria-label="' + (k + 1) + '번 칸 지우기">×</button>' +
+        '<span class="hj-gcell" aria-hidden="true">' + esc(c.c) + '</span>' +
+        '<canvas data-padcanvas="' + esc(pid) + '"></canvas></div>';
+    }
+    return '<div class="hj-tools"><span class="hj-tip">한 칸에 한 번씩, 10번 써 봐요</span>' +
+        '<button type="button" class="hj-clearall" data-hjclearall data-act="hjClearAll" data-hjchar="' + i + '"' + (n === 0 ? ' disabled' : '') + '>전체 지우기</button></div>' +
+      '<div class="hj-grid" data-hjgrid="' + i + '">' + cells + '</div>' +
+      '<div class="hj-bar"><i data-hjbar style="width:' + (n * 10) + '%"></i></div>';
+  }
+  /* 한자 칸에 획을 하나 그렸을 때 — 전체 render() 없이 기록과 배지만 갱신한다 */
+  function hookHanjaPad(id) {
+    var m = /^hj:(\d+):(\d+):(\d+)$/.exec(id);
+    if (!m) return;
+    var i = Number(m[2]), cell = Number(m[3]);
+    var b = writeBox();
+    var w = b.write || (b.write = {});
+    var v = w[i];
+    if (v === 1 || v === true) {
+      /* 예전 1칸 기록은 10칸 완료로 펼쳐 둔 뒤, 글씨를 쓴 칸은 그대로 둔다 */
+      v = {};
+      for (var k = 0; k < 10; k++) v[String(k)] = 1;
+      w[i] = v;
+    }
+    if (!v || typeof v !== 'object') { v = {}; w[i] = v; }
+    v[String(cell)] = 1;
+    saveState();
+    refreshHanjaUI();
+  }
+  function refreshHanjaUI() {
+    if (activeTab !== 'hanja') return;
+    var d = thisDay();
+    var h = d.hanja;
+    if (!h || !h.chars) return;
+    var b = ansBox();
+    var w = b.write || {};
+    var doneChars = 0;
+    for (var i = 0; i < h.chars.length; i++) {
+      var n = hjCount(w[i]), full = n >= 10;
+      if (full) doneChars++;
+      var card = document.querySelector('.hanja-card[data-hjcard="' + i + '"]');
+      if (!card) continue;
+      card.classList.toggle('full', full);
+      var badge = card.querySelector('[data-hjbadge]');
+      if (badge) {
+        badge.textContent = full ? '10/10 완료 ✓' : n + ' / 10';
+        badge.classList.toggle('full', full);
+      }
+      var bar = card.querySelector('[data-hjbar]');
+      if (bar) bar.style.width = (n * 10) + '%';
+      var allBtn = card.querySelector('[data-hjclearall]');
+      if (allBtn) allBtn.disabled = n === 0;
+      for (var k = 0; k < 10; k++) {
+        var cellEl = card.querySelector('[data-hjcell="' + i + '-' + k + '"]');
+        if (cellEl) cellEl.classList.toggle('on', hjHas(w[i], k));
+      }
+    }
+    var sp = document.querySelector('[data-hjprogress]');
+    if (sp) sp.textContent = doneChars + '/' + h.chars.length + ' 글자 10번 완성';
+    renderHeader();
+  }
+  function clearHjCell(pid) {
+    wipePadCanvas(pid);
+    var m = /^hj:(\d+):(\d+):(\d+)$/.exec(pid);
+    if (!m) return;
+    var i = Number(m[2]), cell = Number(m[3]);
+    var b = writeBox();
+    var w = b.write || {};
+    var v = w[i];
+    if (v === 1 || v === true) {
+      v = {};
+      for (var k = 0; k < 10; k++) v[String(k)] = 1;
+      w[i] = v;
+    }
+    if (v && typeof v === 'object') {
+      delete v[String(cell)];
+      if (!Object.keys(v).length) delete w[i];
+    }
+    saveState();
+    refreshHanjaUI();
+  }
+  function clearHjChar(i) {
+    var dn = viewDayNum();
+    for (var k = 0; k < 10; k++) wipePadCanvas('hj:' + dn + ':' + i + ':' + k);
+    var b = writeBox();
+    if (b.write) delete b.write[i];
+    saveState();
+    refreshHanjaUI();
+    toast('지웠어요. 다시 써 볼까요?');
+  }
+
   function renderHanja() {
     var d = thisDay();
     var h = d.hanja;
+    var dn = viewDayNum();
     var b = ansBox();
     if (!h) return '<section class="card"><p class="q">오늘 한자 자료를 준비 중이에요.</p></section>';
+    var w = b.write || {};
+    var doneChars = 0;
+    for (var i = 0; i < h.chars.length; i++) { if (hjCount(w[i]) >= 10) doneChars++; }
     var html = '';
     html += '<section class="card">';
     html += '<span class="eyebrow">' + esc(h.level) + ' · ' + esc(h.topic) + '</span>';
-    html += '<h2 class="topic-title">오늘의 한자 5자</h2>';
-    html += '<p class="lead">' + esc(h.intro) + ' 각 한자의 번호와 화살표 순서를 보며 손으로 써 보세요.</p>';
+    html += '<h2 class="topic-title">오늘의 한자 ' + h.chars.length + '자 · 10번 쓰기</h2>';
+    html += '<p class="lead">' + esc(h.intro) + ' 각 한자를 10칸 연습 격자에 한 번씩, 모두 10번 써 보세요.</p>';
+    html += '<div class="hj-legend"><span class="hj-legend-cell"><span>1</span>칸</span> 안에 순서대로 10번 써요 · 번호 순서를 보며 “쓰는 순서 따라가기”도 해 보세요.</div>';
     html += '</section>';
 
-    html += '<div class="hanja-grid">' + h.chars.map(function (c, ci) {
+    html += '<div class="section-head"><h2>漢 오늘의 한자 ' + h.chars.length + '자</h2><span data-hjprogress>' + doneChars + '/' + h.chars.length + ' 글자 10번 완성</span></div>';
+
+    html += '<div class="hanja-list">' + h.chars.map(function (c, ci) {
       var st = STROKES[c.c] || {};
       var steps = st.steps || [];
-      return '<div class="hanja-card">' +
-        '<div class="hj-wrap">' + hanjaSVG(c.c) + '</div>' +
-        '<div class="hanja-char-line"><span class="hanja-char">' + esc(c.c) + '</span>' +
-        '<span class="hanja-hun">' + esc(c.hun) + ' ' + esc(c.eum) + '</span></div>' +
-        '<div class="hanja-meta">부수 ' + esc(c.bushu) + '(' + esc(c.bushu_name) + ') · ' + c.strokes + '획' +
-        (st.sub ? ' · ' + esc(st.sub) + ' 자형 기준' : '') + '</div>' +
+      var wr = w[ci];
+      var n = hjCount(wr), full = n >= 10;
+      return '<div class="hanja-card' + (full ? ' full' : '') + '" data-hjcard="' + ci + '">' +
+        '<div class="hj-head"><span class="hj-ord">한자 ' + (ci + 1) + ' · 10번 쓰기</span>' +
+        '<span class="hj-badge' + (full ? ' full' : '') + '" data-hjbadge="' + ci + '">' + (full ? '10/10 완료 ✓' : n + ' / 10') + '</span></div>' +
+        '<div class="hj-top">' +
+          '<div class="hj-wrap">' + hanjaSVG(c.c) + '</div>' +
+          '<div class="hj-info">' +
+            '<div class="hanja-char-line"><span class="hanja-char">' + esc(c.c) + '</span>' +
+            '<span class="hanja-hun">' + esc(c.hun) + ' ' + esc(c.eum) + '</span></div>' +
+            '<div class="hanja-meta">부수 ' + esc(c.bushu) + '(' + esc(c.bushu_name) + ') · ' + c.strokes + '획' +
+            (st.sub ? ' · ' + esc(st.sub) + ' 자형 기준' : '') + '</div>' +
+            '<div class="words">' + c.words.map(function (w2) {
+              return '<span class="word"><b>' + esc(w2[0]) + '</b><span>' + esc(w2[1]) + '</span></span>';
+            }).join('') + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<p class="hanja-note">' + esc(c.note) + '</p>' +
         '<button class="btn ghost small hj-play" data-act="stroke" data-i="' + ci + '">▶ 쓰는 순서 따라가기</button>' +
         '<div class="hj-steps">' + steps.map(function (s) { return '<span class="step">' + esc(s) + '</span>'; }).join('') + '</div>' +
-        '<div class="words">' + c.words.map(function (w) {
-          return '<span class="word"><b>' + esc(w[0]) + '</b><span>' + esc(w[1]) + '</span></span>';
-        }).join('') + '</div>' +
-        '<p class="hanja-note">' + esc(c.note) + '</p>' +
+        hjGridHTML(dn, ci, c, wr) +
         '</div>';
     }).join('') + '</div>';
 
@@ -1017,10 +1333,77 @@
     });
     html += '</section>';
 
-    html += '<div class="section-head"><h2>문해력 독해 퀴즈</h2><span>2문항</span></div>';
-    html += '<section class="card">' + quizHtml(list, 'k', b.ans, 1, 3) + '</section>';
+    var readingQs = Math.max(0, list.length - 1);
+    html += '<div class="section-head"><h2>문해력 독해 퀴즈</h2><span>' + readingQs + '문항</span></div>';
+    html += '<section class="card">' + quizHtml(list, 'k', b.ans, 1, list.length) + '</section>';
     html += doneFlag('korean');
     return html;
+  }
+
+  /* ---------------- 일기장 (타자) ---------------- */
+
+  function diaryDateLabel(key) {
+    var p = String(key).split('-');
+    var dt = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+    return Number(p[1]) + '월 ' + Number(p[2]) + '일 ' + WEEKDAY[dt.getDay()];
+  }
+
+  function renderDiary() {
+    if (!S.diary || typeof S.diary !== 'object') S.diary = {};
+    var today = todayKey();
+    var day = diaryPick || today;
+    var ent = S.diary[day] || {};
+    var isPast = day !== today;
+    var text = ent.text || '';
+    var html = '';
+    html += '<section class="card diary-card">';
+    html += '<span class="eyebrow">' + (isPast ? '지난 일기 고쳐 쓰기' : '오늘의 일기장') + '</span>';
+    html += '<h2 class="topic-title">' + esc(diaryDateLabel(day)) + (isPast ? ' 일기' : ' · 오늘의 일기') + '</h2>';
+    html += '<p class="lead">오늘 있었던 일, 배운 것, 마음에 남은 것을 자유롭게 적어 보세요. 글씨 쓰기 말고 타자로 쳐요.</p>';
+    html += '<div class="diary-form">';
+    html += '<input id="diaryTitle" class="diary-title" type="text" maxlength="60" placeholder="제목 (선택)" autocomplete="off" value="' + esc(ent.title || '') + '">';
+    html += '<textarea id="diaryText" class="diary-text" rows="10" placeholder="오늘의 이야기를 써 보세요...">' + esc(text) + '</textarea>';
+    html += '<div class="diary-foot"><span id="diaryCount" class="diary-count">' + text.length + '자</span>';
+    html += '<div class="diary-btns">' + (isPast ? '<button type="button" class="btn ghost small" data-act="diaryToday">오늘 일기로</button>' : '') +
+      '<button type="button" class="btn" data-act="diarySave" data-date="' + esc(day) + '">일기 저장</button></div></div>';
+    if (ent.ts) html += '<p class="diary-saved">저장됨 ✓</p>';
+    html += '</div></section>';
+
+    var dates = Object.keys(S.diary).filter(function (k) {
+      var x = S.diary[k];
+      return x && (String(x.text || '').trim() || String(x.title || '').trim());
+    }).sort().reverse();
+    html += '<div class="section-head"><h2>지난 일기</h2><span>' + dates.length + '편 · 눌러서 열람·수정</span></div>';
+    if (!dates.length) {
+      html += '<section class="card"><p class="rec-empty">아직 저장한 일기가 없어요. 오늘 일기를 써서 저장해 보세요.</p></section>';
+    } else {
+      html += '<section class="card diary-list">' + dates.map(function (k) {
+        var x = S.diary[k];
+        var preview = String(x.text || '').replace(/\s+/g, ' ').trim();
+        return '<button type="button" class="diary-item' + (k === day ? ' on' : '') + '" data-act="diaryOpen" data-date="' + esc(k) + '">' +
+          '<span class="diary-item-head"><b>' + esc(diaryDateLabel(k)) + (k === today ? ' (오늘)' : '') + '</b><span>' + String(x.text || '').length + '자</span></span>' +
+          (x.title ? '<span class="diary-item-title">' + esc(x.title) + '</span>' : '') +
+          '<span class="diary-item-prev">' + esc(preview.slice(0, 80)) + (preview.length > 80 ? '…' : '') + '</span>' +
+          '</button>';
+      }).join('') + '</section>';
+    }
+    html += '<p class="shorts-note">일기는 타자로 써요. 저장한 일기는 이 브라우저(기기)에만 남아요.</p>';
+    return html;
+  }
+
+  function saveDiary(key) {
+    var ta = document.getElementById('diaryText');
+    var ti = document.getElementById('diaryTitle');
+    if (!ta) return;
+    var text = ta.value.replace(/\s+$/, '');
+    if (!text.trim()) { toast('일기 내용을 써 보세요.'); ta.focus(); return; }
+    var title = ti ? ti.value.trim() : '';
+    var dk = key || todayKey();
+    if (!S.diary || typeof S.diary !== 'object') S.diary = {};
+    S.diary[dk] = { title: title, text: text, ts: Date.now() };
+    saveState();
+    toast('일기를 저장했어요!');
+    render();
   }
 
   /* ---------------- 공용 퀴즈 ---------------- */
@@ -1271,13 +1654,19 @@
     var d = dayData(dayNum);
     var ans = b.ans || {};
     var parts = [];
-    var m = scoreOf(ans, 'm', 3); if (m.answered) parts.push('수학 ' + m.correct + '/3');
-    var k = scoreOf(ans, 'k', 3); if (k.answered) parts.push('국어 ' + k.correct + '/3');
-    var e = scoreOf(ans, 'eq', 2); if (e.answered) parts.push('영어 ' + e.correct + '/2');
-    var j = scoreOf(ans, 'j', 4); if (j.answered) parts.push('한자 ' + j.correct + '/4');
-    var h = scoreOf(ans, 'h', (d.history.quiz || []).length); if (h.answered) parts.push('한국사 ' + h.correct + '/' + h.total);
-    var p = subjScore(ans, 'p', 3); if (p.answered) parts.push('위인 ' + p.answered + '/3');
-    var s = scoreOf(ans, 's', 3); if (s.answered) parts.push('과학 ' + s.correct + '/3');
+    var mt = (d.math.problems || []).length;
+    var m = scoreOf(ans, 'm', mt, dayNum); if (m.answered) parts.push('수학 ' + m.correct + '/' + mt);
+    var kt = koreanQuiz(d).length;
+    var k = scoreOf(ans, 'k', kt, dayNum); if (k.answered) parts.push('국어 ' + k.correct + '/' + kt);
+    var et = (d.english.news.quiz || []).length;
+    var e = scoreOf(ans, 'eq', et, dayNum); if (e.answered) parts.push('영어 ' + e.correct + '/' + et);
+    var j = scoreOf(ans, 'j', 4, dayNum); if (j.answered) parts.push('한자 ' + j.correct + '/4');
+    var ht = (d.history.quiz || []).length;
+    var h = scoreOf(ans, 'h', ht, dayNum); if (h.answered) parts.push('한국사 ' + h.correct + '/' + ht);
+    var pt = (d.person.questions || []).length;
+    var p = subjScore(ans, 'p', pt); if (p.answered) parts.push('위인 ' + p.answered + '/' + pt);
+    var st = (d.science.quiz || []).length;
+    var s = scoreOf(ans, 's', st, dayNum); if (s.answered) parts.push('과학 ' + s.correct + '/' + st);
     if (ans.st0 !== undefined) parts.push('과학서술 ✓');
     return parts.join(' · ');
   }
@@ -1422,8 +1811,10 @@
     else if (activeTab === 'history') html = renderHistory();
     else if (activeTab === 'person') html = renderPerson();
     else if (activeTab === 'science') html = renderScience();
+    else if (activeTab === 'diary') html = renderDiary();
     else html = renderRecords();
     document.getElementById('view').innerHTML = html;
+    initPads();
   }
 
   /* ---------------- 획순 애니메이션 ---------------- */
@@ -1488,10 +1879,10 @@
     var lines = [];
     lines.push(todayKey() + ' · ' + d.day + '일차 공부 기록');
     lines.push('완료 과목(' + doneList.length + '/' + SUBJECTS.length + '): ' + (doneList.length ? doneList.join(', ') : '아직 없음'));
-    var ks = scoreOf(ansBox().ans, 'k', 3);
-    if (ks.answered) lines.push('국어: ' + ks.correct + '/3 정답');
-    var ms = scoreOf(ansBox().ans, 'm', 3);
-    if (ms.answered) lines.push('수학: ' + ms.correct + '/3 정답');
+    var ks = scoreOf(ansBox().ans, 'k', koreanQuiz(d).length);
+    if (ks.answered) lines.push('국어: ' + ks.correct + '/' + ks.total + ' 정답');
+    var ms = scoreOf(ansBox().ans, 'm', (d.math.problems || []).length);
+    if (ms.answered) lines.push('수학: ' + ms.correct + '/' + ms.total + ' 정답');
     var hs = scoreOf(ansBox().ans, 'h', (d.history.quiz || []).length);
     if (hs.answered) lines.push('한국사: ' + hs.correct + '/' + hs.total + ' 정답');
     if (shortsTodayCount()) lines.push('국어 영상: 오늘 ' + shortsTodayCount() + '편');
@@ -1601,13 +1992,51 @@
 
     if (act === 'hintNext') {
       var hk = t.getAttribute('data-key');
-      hintOpen[hk] = Math.min(3, (hintOpen[hk] || 0) + 1);
+      var hp = thisDay().math.problems[Number(String(hk).replace('m', ''))];
+      var hlen = (hp && hp.hints && hp.hints.length) ? hp.hints.length : 3;
+      hintOpen[hk] = Math.min(hlen, (hintOpen[hk] || 0) + 1);
       render();
       return;
     }
     if (act === 'hintClose') {
       hintOpen[t.getAttribute('data-key')] = 0;
       render();
+      return;
+    }
+    if (act === 'solToggle') {
+      var sk = t.getAttribute('data-key');
+      var solK = viewDayNum() + ':' + sk;
+      solOpen[solK] = !solOpen[solK];
+      render();
+      return;
+    }
+    if (act === 'padClear') {
+      clearPad(t.getAttribute('data-pad'));
+      return;
+    }
+    if (act === 'hjClearCell') {
+      clearHjCell(t.getAttribute('data-hjpad'));
+      return;
+    }
+    if (act === 'hjClearAll') {
+      clearHjChar(Number(t.getAttribute('data-hjchar')));
+      return;
+    }
+    if (act === 'diarySave') {
+      saveDiary(t.getAttribute('data-date'));
+      return;
+    }
+    if (act === 'diaryOpen') {
+      var dkOpen = t.getAttribute('data-date');
+      diaryPick = (dkOpen === todayKey()) ? null : dkOpen;
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (act === 'diaryToday') {
+      diaryPick = null;
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
@@ -1639,6 +2068,20 @@
     if (act === 'speak') {
       var it = thisDay().english.travel.items[Number(t.getAttribute('data-i'))];
       if (it) speak(it.en);
+      return;
+    }
+    if (act === 'speakHeard') {
+      var hi = Number(t.getAttribute('data-i'));
+      var hit = thisDay().english.travel.items[hi];
+      if (hit) speak(hit.heard_en);
+      markTravelSeen(hi);
+      return;
+    }
+    if (act === 'speakReply') {
+      var ri = Number(t.getAttribute('data-i'));
+      var rit = thisDay().english.travel.items[ri];
+      if (rit) speak(rit.en);
+      markTravelSeen(ri);
       return;
     }
     if (act === 'speakText') {
@@ -1697,15 +2140,20 @@
       if (!val.trim()) { toast('답을 적어 보세요.'); return; }
       var i = Number(key.replace('m', ''));
       var problem = thisDay().math.problems[i];
-      var ok = matches(val, problem.answer);
+      var answers = [problem.answer].concat(problem.accept || []);
+      var ok = matches(val, answers);
       var boxM = writeBox();
-      if (!ok) boxM.wrong[key] = 1;
-      else if (boxM.wrong[key]) markFixed(key);
+      if (!ok) {
+        boxM.wrong[key] = 1;
+        var hlist = (problem.hints && problem.hints.length) ? problem.hints : [problem.hint || ''];
+        hintOpen[key] = Math.min(hlist.length, (hintOpen[key] || 0) + 1);
+      } else if (boxM.wrong[key]) markFixed(key);
       boxM.ans[key] = { v: val.trim(), ok: ok };
       saveState();
       render();
       checkAutoNotify();
       if (ok) toast('정답!');
+      else toast('아직이에요. 힌트를 보고 다시 해 봐요.');
       return;
     }
 
@@ -1754,6 +2202,14 @@
     return null;
   }
 
+  /* 일기장 글자 수 실시간 표시 */
+  document.addEventListener('input', function (ev) {
+    if (ev.target && ev.target.id === 'diaryText') {
+      var c = document.getElementById('diaryCount');
+      if (c) c.textContent = ev.target.value.length + '자';
+    }
+  });
+
   var autoTimer = null;
   function checkAutoNotify() {
     var p = progressNow();
@@ -1773,6 +2229,7 @@
     var next = Math.min(CYCLE, Math.max(1, n));
     viewDay = next === currentDay() ? null : next;
     hintOpen = {};
+    solOpen = {};
     histPlay = null;
     shortsPlay = null;
     shortsPick = null;
