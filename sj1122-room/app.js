@@ -1,10 +1,10 @@
-/* 성준이 공부방 - 앱 로직 (2026-12-21 v2 개편판)
+/* 성준이 공부방 - 앱 로직 (2026-12-29 겨울방학 개편판 · 스토리 한국사)
    - 저장 키(sungjun-study-v1)는 그대로 두고, 기존에 푼 기록은 지우지 않고 보존한다.
    - 날짜별·일차별로 답을 따로 저장해, 일차를 옮겨도 기록이 사라지지 않는다.
    - 한 문제는 한 번 풀면 '푼 것'으로 남는다. (일차를 넘겨 보거나 앱을 다시 열어도 그대로)
    - 하루 공부 시간을 재고, 과목 완료 + 복습으로 포인트가 쌓인다. (하루 0~3,000원)
-   - 수학 20문제 주관식·단계별 힌트·펜 풀이칸, 발리 실전 회화, 한자 10칸 연습 격자,
-     한국사 스토리텔링, 일기장(타자) 탭을 담았다.
+   - 겨울방학(2026-12-30~): 수학은 문제집으로 빼고, 한국사는 EBS 「스토리 한국사 1」 12단원·36강 코스로 다시 짰다.
+     국어, 국어영상, 발리 실전 회화·영자신문(영어), 한자 10칸 연습 격자, 위인, 과학, 일기장(타자) 탭을 담았다.
    - 기록은 eunsu-ai 의 /api/study-log 로 올려 엄마 폰에서 형제 비교로 본다. */
 (function () {
   'use strict';
@@ -19,8 +19,12 @@
   var SYNC_URL = 'https://eunsu-ai.vercel.app/api/study-log';
   var SYNC_Q = 'sungjun-study-syncq-v1';
 
-  /* 과목을 끝냈을 때 쌓이는 기본 포인트 — 8과목 합계 2,000원 */
-  var WEIGHTS = { math: 500, korean: 400, english: 220, hanja: 220, history: 220, science: 220, person: 110, shorts: 110 };
+  /* 과목을 끝냈을 때 쌓이는 기본 포인트 — 겨울방학 7과목 합계 2,000원 (수학은 문제집으로 뺐어요) */
+  var WEIGHTS = { history: 400, korean: 400, english: 300, hanja: 300, science: 300, person: 150, shorts: 150 };
+  /* 2026-12-30 이전 기록은 수학까지 있던 옛 8과목 기준으로 포인트를 계산해, 지난달 용돈이 바뀌지 않게 한다. */
+  var LEGACY_UNTIL = '2026-12-30';
+  var LEGACY_KEYS = ['math', 'korean', 'shorts', 'english', 'hanja', 'history', 'person', 'science'];
+  var LEGACY_WEIGHTS = { math: 500, korean: 400, english: 220, hanja: 220, history: 220, science: 220, person: 110, shorts: 110 };
   var BASE_MAX = 2000;
   var REVIEW_PER_Q = 100;   // 다시 맞힌 문제 1문항
   var REVIEW_CAP = 10;      // 하루 복습 인정 문항 수 → 최대 1,000원
@@ -29,15 +33,15 @@
   var MAX_DAY_MS = 4 * 60 * 60 * 1000;   // 하루 4시간까지만 인정
 
   var SUBJECTS = [
-    { key: 'math', label: '수학' },
+    { key: 'history', label: '한국사' },
     { key: 'korean', label: '국어' },
     { key: 'shorts', label: '국어영상' },
     { key: 'english', label: '영어' },
     { key: 'hanja', label: '한자' },
-    { key: 'history', label: '한국사' },
     { key: 'person', label: '위인' },
     { key: 'science', label: '과학' }
   ];
+  var SUBJECT_KEYS = SUBJECTS.map(function (s) { return s.key; });
 
   var TABS = SUBJECTS.concat([{ key: 'diary', label: '일기장' }, { key: 'record', label: '기록·포인트' }]);
 
@@ -50,7 +54,7 @@
   /* ---------------- state ---------------- */
 
   var S = loadState();
-  var activeTab = 'math';
+  var activeTab = 'history';
   var viewDay = null;       // 지금 보고 있는 일차 (오늘 일차와 다르면 복습)
   var hintOpen = {};        // 문제별로 몇 단계까지 열었는지 (0~3)
   var diaryPick = null;     // 일기장에서 열어 둔 지난 날짜 (null이면 오늘)
@@ -252,9 +256,10 @@
       var r = S.records[key];
       if (!r) return false;
       var b = r.byDay || {};
+      var ks = (key < LEGACY_UNTIL) ? LEGACY_KEYS : SUBJECT_KEYS;
       for (var dn in b) {
         var dm = doneMap(Number(dn), b[dn], key);
-        if (SUBJECTS.some(function (s) { return dm[s.key]; })) return true;
+        if (ks.some(function (k) { return dm[k]; })) return true;
       }
       return false;
     }
@@ -306,7 +311,7 @@
   }
 
   /* ---------------- 포인트 ----------------
-     기본: 오늘 과목을 끝낸 만큼 (8과목 모두 2,000원)
+     기본: 오늘 과목을 끝낸 만큼 (7과목 모두 2,000원)
      복습: 다시 맞힌 문제 1문항 100원 (하루 10문항·1,000원까지)
      하루 학습 포인트는 3,000원까지. */
 
@@ -367,15 +372,19 @@
     return { month: mk, points: sum, days: days, minutes: minutes };
   }
 
-  /* 지난 날짜의 포인트 — 그날 기록에서 다시 계산 (저장해 두지 않아도 언제든 같은 값) */
+  /* 지난 날짜의 포인트 — 그날 기록에서 다시 계산 (저장해 두지 않아도 언제든 같은 값)
+     2026-12-30 이전 날은 수학이 있던 옛 8과목 기준으로 계산해 지난달 용돈이 그대로 남게 한다. */
   function pointsForDate(date) {
     var r = S.records[date];
     if (!r) return { base: 0, review: 0, total: 0, day: 1 };
     var day = r.day || 1;
     var b = (r.byDay || {})[day] || { ans: {} };
     var done = doneMap(day, b, date);
+    var legacy = date < LEGACY_UNTIL;
+    var keys = legacy ? LEGACY_KEYS : SUBJECT_KEYS;
+    var weights = legacy ? LEGACY_WEIGHTS : WEIGHTS;
     var base = 0;
-    SUBJECTS.forEach(function (s) { if (done[s.key]) base += (WEIGHTS[s.key] || 0); });
+    keys.forEach(function (k) { if (done[k]) base += (weights[k] || 0); });
     base = Math.min(BASE_MAX, base);
     var n = 0;
     Object.keys(r.byDay || {}).forEach(function (dn) {
@@ -821,95 +830,6 @@
     toast('풀이 칸을 지웠어요.');
   }
 
-  /* ---------------- 수학 ---------------- */
-
-  function renderMath() {
-    var d = thisDay();
-    var m = d.math;
-    var dn = viewDayNum();
-    var b = ansBox();
-    var rec = b.ans;
-    var probs = m.problems || [];
-    var html = '';
-    html += '<section class="card">';
-    html += '<span class="eyebrow">최상위 사고력 수학 · 초5 심화</span>';
-    html += '<h2 class="topic-title">' + esc(m.topic) + '</h2>';
-    html += '<p class="lead">' + esc(m.intro) + '</p>';
-    html += '</section>';
-
-    html += '<div class="section-head"><h2>오늘의 ' + probs.length + '문제</h2><span>주관식 · 틀리면 힌트가 한 단계씩 열려요</span></div>';
-
-    probs.forEach(function (p, i) {
-      var key = 'm' + i;
-      var a = rec[key];
-      var ok = !!(a && a.ok);
-      var wrong = !!(a && !a.ok);
-      var hints = (p.hints && p.hints.length) ? p.hints : (p.hint ? [p.hint] : []);
-      var open = Math.min(hints.length, hintOpen[key] || 0);
-      var solKey = dn + ':' + key;
-      var solShown = ok || !!solOpen[solKey];
-      var padId = 'm:' + dn + ':' + i;
-      html += '<section class="card problem">';
-      html += '<div class="p-head"><span class="level ' + esc(p.level) + '">' + esc(p.level) + '</span>' +
-        '<span class="p-num">문제 ' + (i + 1) + ' / ' + probs.length + '</span>' +
-        (ok ? '<span class="p-ok">✓ 맞혔어요</span>' : '') + '</div>';
-      html += '<p class="q">' + esc(p.q).replace(/\n/g, '<br>') + '</p>';
-
-      if (!ok) {
-        html += '<form class="answer-row" data-act="math" data-key="' + key + '">' +
-          '<input type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" ' +
-          'value="' + esc(wrong ? a.v : '') + '" ' +
-          'placeholder="답을 입력하세요' + (p.unit ? ' (단위: ' + esc(p.unit) + ')' : '') + '" aria-label="문제 ' + (i + 1) + ' 답">' +
-          '<button class="btn" type="submit">정답 확인</button></form>';
-      }
-      if (wrong) {
-        html += '<p class="verdict no">✗ 다시 생각해 볼까요? 내 답: ' + esc(a.v) + '</p>';
-      } else if (ok) {
-        html += '<p class="verdict ok">✓ 정답입니다.</p>';
-      }
-
-      // 단계별 힌트 (틀리면 하나씩 자동으로 열린다)
-      if (hints.length && open > 0) {
-        html += '<div class="hints">';
-        for (var h = 0; h < open; h++) {
-          html += '<div class="hint-step"><b>힌트 ' + (h + 1) + (hints.length > 1 ? '단계' : '') + '</b><span>' + esc(stripHintStep(hints[h])) + '</span></div>';
-        }
-        html += '</div>';
-      }
-      html += '<div class="hint-actions">';
-      if (hints.length && open < hints.length && !ok) {
-        html += '<button class="btn ghost small" data-act="hintNext" data-key="' + key + '">' +
-          '힌트 ' + (open + 1) + (hints.length > 1 ? '단계' : '') + ' 보기</button>';
-      }
-      if (hints.length > 1 && open > 0) {
-        html += '<button class="mini" data-act="hintClose" data-key="' + key + '">힌트 접기</button>';
-      }
-      if (!ok) {
-        html += '<button class="mini" data-act="solToggle" data-key="' + key + '">' + (solShown ? '풀이 숨기기' : '풀이 보기') + '</button>';
-      }
-      html += '</div>';
-
-      if (solShown) {
-        html += '<div class="solution"><b>풀이</b>' + esc(p.explain) +
-          (p.answer ? '<span class="sol-ans">정답: ' + esc(p.answer) + (p.unit ? ' ' + esc(p.unit) : '') + '</span>' : '') + '</div>';
-      }
-
-      // 문제마다 펜으로 식을 쓸 수 있는 풀이칸
-      html += padHTML(padId, { label: '✍️ 풀이 칸 — 펜으로 식을 써 보세요', h: 140, cls: 'lines' });
-
-      if (ok) {
-        html += '<div class="row-actions"><button class="btn ghost small" data-act="retry" data-key="' + key + '">다시 풀기</button></div>';
-      }
-      html += '</section>';
-    });
-
-    var sc = scoreOf(rec, 'm', probs.length);
-    html += '<p class="score-row"><span>' + sc.answered + ' / ' + probs.length + ' 문제 풀었어요</span><b>' +
-      (sc.answered ? '맞힌 문제 ' + sc.correct + '개' : '천천히 시작해 보자') + '</b></p>';
-    html += doneFlag('math');
-    return html;
-  }
-
   /* ---------------- 영어 ---------------- */
 
   function renderEnglish() {
@@ -989,53 +909,70 @@
     checkAutoNotify();
   }
 
-  /* ---------------- 한국사 ---------------- */
+  /* ---------------- 한국사 (EBS 「스토리 한국사 1」 30일 코스) ----------------
+     하루 칸(h): kind('concept'|'activity'|'review'), unit, part, unitTitle, title, focus,
+     era, guide, lectures[{no, kind, title}], points[], quiz[]
+     스토리 북을 읽고 → EBS 강의를 보고 → 앱에서 확인 퀴즈를 푼다. */
+
+  var EBS_SERIES_URL = 'https://primary.ebs.co.kr/course/series/list?seriesId=S00069';
+  var EBS_COURSE_URL = 'https://primary.ebs.co.kr/course/view?courseId=100007165';
+
+  function ebsLectureListHTML(h) {
+    if (!h.lectures || !h.lectures.length) return '';
+    return '<ul class="lect-list">' + h.lectures.map(function (l) {
+      return '<li class="lect-item"><span class="lect-no">' + ('0' + l.no).slice(-2) + '강</span>' +
+        '<span class="lect-kind">' + esc(l.kind) + '</span>' +
+        '<span class="lect-title">' + esc(l.title) + '</span></li>';
+    }).join('') + '</ul>';
+  }
 
   function renderHistory() {
     var d = thisDay();
     var h = d.history;
     var b = ansBox();
     var rec = b.ans;
+    var isReview = h.kind === 'review';
     var html = '';
 
-    html += '<section class="card">';
+    html += '<section class="card hist-card">';
     html += '<span class="eyebrow">' + esc(h.era) + '</span>';
-    html += '<h2 class="topic-title">' + esc(h.focus) + '</h2>';
-    html += '<p class="lead">영상을 먼저 보고, 아래 문제로 확인해요. 한국사능력검정시험 유형으로 만들었어요.</p>';
-
-    var playing = histPlay === h.video.id;
-    if (playing) {
-      html += '<div class="hist-frame is-playing"><iframe src="https://www.youtube.com/embed/' + h.video.id +
-        '?autoplay=1&playsinline=1&rel=0&modestbranding=1" title="' + esc(h.video.title) + '" allowfullscreen ' +
-        'allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" ' +
-        'referrerpolicy="strict-origin-when-cross-origin"></iframe></div>';
+    if (isReview) {
+      html += '<h2 class="topic-title">' + esc(h.unitTitle) + '</h2>';
     } else {
-      html += '<div class="hist-frame" role="button" tabindex="0" data-act="histPlay" data-id="' + h.video.id + '" aria-label="영상 재생: ' + esc(h.video.title) + '">' +
-        '<img src="https://i.ytimg.com/vi/' + h.video.id + '/hqdefault.jpg" alt="" loading="lazy" referrerpolicy="no-referrer">' +
-        '<span class="hist-play" aria-hidden="true"><svg viewBox="0 0 24 24" width="30" height="30" fill="currentColor"><path d="M8 5.3v13.4L19 12z"/></svg></span>' +
-        '<span class="hist-tag">' + esc(h.video.channel) + '</span></div>';
+      html += '<h2 class="topic-title"><span class="hist-unit">' + esc(h.unit) + '</span> ' + esc(h.unitTitle) + '</h2>';
+      html += '<p class="hist-part">' + esc(h.part) + '</p>';
     }
-    html += '<h3 class="hist-title">' + esc(h.video.title) + '</h3>';
-    html += '<div class="hist-actions">';
-    html += '<a class="link-btn" href="https://www.youtube.com/watch?v=' + h.video.id + '" target="_blank" rel="noopener">유튜브 앱에서 크게 보기</a>';
-    html += '</div>';
+    html += '<h3 class="hist-title">' + esc(h.title) + '</h3>';
+    html += '<p class="lead">' + esc(h.focus) + '</p>';
+    html += '<p class="hist-guide">' + esc(h.guide) + '</p>';
+
+    if (isReview) {
+      html += '<div class="review-badge">↺ 복습하는 날 · 새 강의는 없어요</div>';
+    } else {
+      html += '<div class="study-steps">';
+      html += '<div class="study-step"><span class="ss-num">1</span><div class="ss-body"><b>스토리 북 읽기</b>' +
+        '<p><span class="ss-book">' + esc(h.unit) + ' ' + esc(h.unitTitle) + '</span>' +
+        (h.kind === 'activity' ? ' · 활동 북도 함께 풀어요' : ' · 오늘 읽을 부분을 먼저 읽어요') + '</p></div></div>';
+      html += '<div class="study-step"><span class="ss-num">2</span><div class="ss-body"><b>EBS 강의 보기</b>' +
+        ebsLectureListHTML(h) + '</div></div>';
+      html += '<div class="study-step"><span class="ss-num">3</span><div class="ss-body"><b>확인 퀴즈</b>' +
+        '<p>책과 강의에서 본 내용을 아래 ' + (h.quiz || []).length + '문제로 확인해요.</p></div></div>';
+      html += '</div>';
+      html += '<div class="hist-actions">' +
+        '<a class="link-btn primary" href="' + EBS_SERIES_URL + '" target="_blank" rel="noopener">EBS 스토리 한국사① 강의 보러 가기 ↗</a>' +
+        '<a class="link-btn" href="' + EBS_COURSE_URL + '" target="_blank" rel="noopener">스토리 한국사① 강좌 열기</a>' +
+        '</div>';
+    }
     html += '</section>';
 
-    // 영상 바로 아래 — 이어 읽는 스토리텔링
-    if (h.story && h.story.length) {
-      html += '<div class="section-head"><h2>이어 읽는 역사 이야기</h2><span>영상에서 본 내용을 글로 이어서</span></div>';
-      html += '<section class="card story-card">';
-      html += '<div class="story">' + h.story.map(function (para) { return '<p class="body-text">' + esc(para) + '</p>'; }).join('') + '</div>';
-      if (h.points && h.points.length) {
-        html += '<div class="story-points"><b>오늘의 핵심 정리</b><ul class="points">' + h.points.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul></div>';
-      }
-      html += '</section>';
-    } else if (h.points && h.points.length) {
-      html += '<section class="card"><ul class="points">' + h.points.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul></section>';
+    if (h.points && h.points.length) {
+      html += '<div class="section-head"><h2>오늘의 핵심 정리</h2><span>책에서 읽은 내용을 한눈에</span></div>';
+      html += '<section class="card story-card"><ul class="points">' +
+        h.points.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul></section>';
     }
 
     var qs = quizList('h');
-    html += '<div class="section-head"><h2>한국사능력검정시험 대비 ' + qs.length + '문제</h2><span>5지선다 · 답을 고르면 바로 채점</span></div>';
+    html += '<div class="section-head"><h2>' + (isReview ? '복습 확인 ' : '스토리 한국사 확인 ') + qs.length + '문제</h2><span>5지선다 · 답을 고르면 바로 채점</span></div>';
     html += '<section class="card">' + quizHtml(qs, 'h', rec) + scoreRow(rec, 'h', qs.length) + '</section>';
     html += doneFlag('history');
     return html;
@@ -1714,24 +1651,25 @@
     Object.keys(S.records).forEach(function (date) {
       var r = S.records[date];
       var bd = r.byDay || {};
+      var ks = (date < LEGACY_UNTIL) ? LEGACY_KEYS : SUBJECT_KEYS;
       Object.keys(bd).forEach(function (dn) {
         var n = Number(dn);
         var dm = doneMap(n, bd[dn], date);
-        var c = SUBJECTS.filter(function (s) { return dm[s.key]; }).length;
-        if (!best[n] || c > best[n].count) best[n] = { count: c, date: date };
+        var c = ks.filter(function (k) { return dm[k]; }).length;
+        if (!best[n] || (c / ks.length) > (best[n].count / best[n].size)) best[n] = { count: c, size: ks.length, date: date };
       });
     });
-    html += '<div class="section-head"><h2>30일 지도</h2><span>✓는 8과목 완료 · 누르면 그 일차로</span></div>';
+    html += '<div class="section-head"><h2>30일 지도</h2><span>✓는 ' + SUBJECTS.length + '과목 완료 · 누르면 그 일차로</span></div>';
     html += '<section class="card"><div class="daygrid">';
     for (var n = 1; n <= CYCLE; n++) {
       var info = best[n];
       var cls = 'daycell';
-      if (info && info.count >= SUBJECTS.length) cls += ' full';
+      if (info && info.count >= info.size) cls += ' full';
       else if (info && info.count > 0) cls += ' part';
       if (n === currentDay()) cls += ' now';
       html += '<button class="' + cls + '" data-act="goto" data-day="' + n + '">' +
         '<span class="dc-n">' + n + '</span>' +
-        '<span class="dc-m">' + (info && info.count >= SUBJECTS.length ? '✓' : (info && info.count ? info.count + '/8' : '·')) + '</span></button>';
+        '<span class="dc-m">' + (info && info.count >= info.size ? '✓' : (info && info.count ? info.count + '/' + info.size : '·')) + '</span></button>';
     }
     html += '</div></section>';
 
@@ -1746,11 +1684,12 @@
         var line = scoreLine(Number(dn), b);
         if (!line) return;
         var dm = doneMap(Number(dn), b, date);
-        var c = SUBJECTS.filter(function (s) { return dm[s.key]; }).length;
+        var ks = (date < LEGACY_UNTIL) ? LEGACY_KEYS : SUBJECT_KEYS;
+        var c = ks.filter(function (k) { return dm[k]; }).length;
         var dp = pointsForDate(date);
         rows += '<div class="rec-row"><span class="rec-date">' + date.slice(5) + '</span>' +
           '<span class="rec-day">' + dn + '일차</span>' +
-          '<span class="rec-done' + (c >= SUBJECTS.length ? ' full' : '') + '">' + (c >= SUBJECTS.length ? '✓ 8/8' : c + '/8') + '</span>' +
+          '<span class="rec-done' + (c >= ks.length ? ' full' : '') + '">' + (c >= ks.length ? '✓ ' + c + '/' + ks.length : c + '/' + ks.length) + '</span>' +
           '<span class="rec-line">' + esc(line) + '</span>' +
           '<span class="rec-pts">' + minutesOn(date) + '분 · ' + (Number(dn) === (r.day || 1) ? dp.total.toLocaleString('ko-KR') + '원' : '') + '</span></div>';
       });
@@ -1803,8 +1742,7 @@
     renderHeader();
     renderTabs();
     var html = '';
-    if (activeTab === 'math') html = renderMath();
-    else if (activeTab === 'korean') html = renderKorean();
+    if (activeTab === 'korean') html = renderKorean();
     else if (activeTab === 'shorts') html = renderShorts();
     else if (activeTab === 'english') html = renderEnglish();
     else if (activeTab === 'hanja') html = renderHanja();
@@ -1905,7 +1843,7 @@
       rec.notified = true;
       saveState();
       renderHeader();
-      toast(auto ? '8과목 완료! 엄마에게 알림을 보냈어요.' : '엄마에게 알림을 보냈어요.');
+      toast(auto ? SUBJECTS.length + '과목 완료! 엄마에게 알림을 보냈어요.' : '엄마에게 알림을 보냈어요.');
       return true;
     }).catch(function () {
       if (btn) btn.disabled = false;
@@ -1931,7 +1869,7 @@
 
     if (act === 'goto') {
       var gd = Number(t.getAttribute('data-day'));
-      if (gd) { viewDay = gd === currentDay() ? null : gd; activeTab = 'math'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+      if (gd) { viewDay = gd === currentDay() ? null : gd; activeTab = 'history'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
       return;
     }
 
@@ -1990,26 +1928,6 @@
 
     if (act === 'shortsMore') { shortsListAll = !shortsListAll; render(); return; }
 
-    if (act === 'hintNext') {
-      var hk = t.getAttribute('data-key');
-      var hp = thisDay().math.problems[Number(String(hk).replace('m', ''))];
-      var hlen = (hp && hp.hints && hp.hints.length) ? hp.hints.length : 3;
-      hintOpen[hk] = Math.min(hlen, (hintOpen[hk] || 0) + 1);
-      render();
-      return;
-    }
-    if (act === 'hintClose') {
-      hintOpen[t.getAttribute('data-key')] = 0;
-      render();
-      return;
-    }
-    if (act === 'solToggle') {
-      var sk = t.getAttribute('data-key');
-      var solK = viewDayNum() + ':' + sk;
-      solOpen[solK] = !solOpen[solK];
-      render();
-      return;
-    }
     if (act === 'padClear') {
       clearPad(t.getAttribute('data-pad'));
       return;
@@ -2130,32 +2048,6 @@
     var form = ev.target;
     if (!form || !form.getAttribute) return;
     var act = form.getAttribute('data-act');
-
-    if (act === 'math') {
-      ev.preventDefault();
-      touchActivity();
-      var key = form.getAttribute('data-key');
-      var input = form.querySelector('input');
-      var val = input ? input.value : '';
-      if (!val.trim()) { toast('답을 적어 보세요.'); return; }
-      var i = Number(key.replace('m', ''));
-      var problem = thisDay().math.problems[i];
-      var answers = [problem.answer].concat(problem.accept || []);
-      var ok = matches(val, answers);
-      var boxM = writeBox();
-      if (!ok) {
-        boxM.wrong[key] = 1;
-        var hlist = (problem.hints && problem.hints.length) ? problem.hints : [problem.hint || ''];
-        hintOpen[key] = Math.min(hlist.length, (hintOpen[key] || 0) + 1);
-      } else if (boxM.wrong[key]) markFixed(key);
-      boxM.ans[key] = { v: val.trim(), ok: ok };
-      saveState();
-      render();
-      checkAutoNotify();
-      if (ok) toast('정답!');
-      else toast('아직이에요. 힌트를 보고 다시 해 봐요.');
-      return;
-    }
 
     if (act === 'subj') {
       ev.preventDefault();

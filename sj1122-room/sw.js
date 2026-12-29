@@ -1,10 +1,11 @@
-/* 성준이 공부방 - 오프라인 대비 서비스 워커 */
-var CACHE = 'sungjun-study-v22';
+/* 성준이 공부방 - 오프라인 대비 서비스 워커
+   v23 (2026-12-29): 겨울방학 개편 — 수학 빼고(문제집으로), 한국사는 EBS 스토리 한국사 1 30일 코스로 */
+var CACHE = 'sungjun-study-v23';
 var ASSETS = [
   './',
   './index.html',
-  './styles.css?v=22',
-  './app.js?v=22',
+  './styles.css?v=23',
+  './app.js?v=23',
   './manifest.json',
   './icon-192.png',
   './icon-512.png',
